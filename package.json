@@ -1,0 +1,19 @@
+{
+  "name": "nsl-root",
+  "private": true,
+  "scripts": {
+    "clean": "cd app && (if exist .next rmdir /s /q .next) && (if exist out rmdir /s /q out)",
+    "prebuild": "node scripts/copyAssets.js && npm run clean",
+    "build": "npm --prefix app run build",
+    "deploy": "npm run build && firebase deploy --only hosting",
+    "deploy:all": "npm run build && firebase deploy",
+    "deploy:hosting": "npm run deploy",
+    "deploy:firestore": "firebase deploy --only firestore",
+    "deploy:storage": "firebase deploy --only storage",
+    "quick-deploy": "npm run build && firebase deploy --only hosting"
+  },
+  "dependencies": {
+    "@dataconnect/generated": "file:src/dataconnect-generated",
+    "firebase": "^12.6.0"
+  }
+}

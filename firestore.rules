@@ -1,0 +1,39 @@
+rules_version='2'
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Require authentication for all collections
+    match /{document=**} {
+      allow read, write: if request.auth != null;
+    }
+    
+    // Specific rules for each collection
+    match /orders/{orderId} {
+      allow read, write: if request.auth != null;
+    }
+    
+    match /customers/{customerId} {
+      allow read, write: if request.auth != null;
+    }
+    
+    match /drivers/{driverId} {
+      allow read, write: if request.auth != null;
+    }
+    
+    match /vehicles/{vehicleId} {
+      allow read, write: if request.auth != null;
+    }
+    
+    match /employees/{employeeId} {
+      allow read, write: if request.auth != null;
+    }
+    
+    match /quotations/{quotationId} {
+      allow read, write: if request.auth != null;
+    }
+    
+    match /standaloneInvoices/{invoiceId} {
+      allow read, write: if request.auth != null;
+    }
+  }
+}

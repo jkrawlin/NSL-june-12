@@ -1,0 +1,29 @@
+rules_version = '2';
+
+service firebase.storage {
+  // Cloud Storage objects live under /b/{bucket}/o
+  match /b/{bucket}/o {
+    // Receipts folder - authenticated users only
+    match /receipts/{allPaths=**} {
+      // Allow authenticated users to read receipts
+      allow read: if request.auth != null;
+
+      // Allow authenticated users to upload PDFs under 20MB
+      allow write: if request.auth != null
+                    && request.resource.contentType == 'application/pdf'
+                    && request.resource.size < 20 * 1024 * 1024;
+    }
+
+    // Employee documents folder - authenticated users only
+    match /employees/{allPaths=**} {
+      // Allow authenticated users to read employee documents
+      allow read: if request.auth != null;
+
+      // Allow authenticated users to upload images and PDFs under 20MB
+      allow write: if request.auth != null
+                    && (request.resource.contentType.matches('image/.*') 
+                        || request.resource.contentType == 'application/pdf')
+                    && request.resource.size < 20 * 1024 * 1024;
+    }
+  }
+}
