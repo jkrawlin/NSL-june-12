@@ -269,6 +269,32 @@ export default function Statistics() {
     }
   };
 
+  const handleDeletePayroll = async (id: string) => {
+    console.log('[Delete Payroll] Attempting to delete payroll record with ID:', id);
+    
+    if (!id) {
+      console.error('[Delete Payroll] No ID provided');
+      setSnackbar({ open: true, message: 'Cannot delete: Invalid record ID', severity: 'error' });
+      return;
+    }
+    
+    if (!confirm('Are you sure you want to delete this payroll record?')) {
+      console.log('[Delete Payroll] User cancelled deletion');
+      return;
+    }
+    
+    try {
+      console.log('[Delete Payroll] Deleting from Firestore statistics collection...');
+      await deleteDoc(doc(db, 'statistics', id));
+      console.log('[Delete Payroll] ✓ Successfully deleted from Firestore');
+      setSnackbar({ open: true, message: 'Payroll record deleted successfully', severity: 'success' });
+      loadRecords();
+    } catch (error) {
+      console.error('[Delete Payroll] ✗ Error deleting payroll:', error);
+      setSnackbar({ open: true, message: 'Failed to delete payroll record', severity: 'error' });
+    }
+  };
+
   const handleExportOverviewPDF = async () => {
     try {
       const jsPDF = (await import('jspdf')).default;
@@ -1476,6 +1502,8 @@ export default function Statistics() {
                                 console.log('[Delete Button] Clicked for record:', record.id, 'Type:', record.type);
                                 if (record.type === 'income') {
                                   handleDeleteIncome(record.id);
+                                } else if (record.type === 'payroll') {
+                                  handleDeletePayroll(record.id);
                                 } else {
                                   handleDeleteExpense(record.id);
                                 }
