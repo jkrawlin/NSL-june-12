@@ -6733,9 +6733,10 @@ We would be waiting for your valuable response upon this.`,
           {/* Modal Header */}
           <Box
             sx={{
-              background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+              background: 'linear-gradient(135deg, #1e293b 0%, #3f51b5 100%)',
               p: 3,
               color: 'white',
+              position: 'relative',
               display: 'flex',
               alignItems: 'center',
               gap: 2,
@@ -6788,7 +6789,7 @@ We would be waiting for your valuable response upon this.`,
                     p: 2.5,
                   }}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5 }}>
-                      <Person sx={{ fontSize: 18, color: '#10b981' }} />
+                      <Person sx={{ fontSize: 18, color: '#3f51b5' }} />
                       <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#1e293b' }}>
                         Customer
                       </Typography>
@@ -6822,59 +6823,64 @@ We would be waiting for your valuable response upon this.`,
 
                 {/* Payment Amount Input */}
                 <Grid item xs={12}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 600, color: '#1e293b', mb: 1 }}>
-                    Payment Amount (QAR)
-                  </Typography>
-                  <TextField
-                    fullWidth
-                    type="number"
-                    value={updatePaymentAmount}
-                    onChange={(e) => setUpdatePaymentAmount(e.target.value)}
-                    onWheel={(e) => (e.target as HTMLElement).blur()}
-                    placeholder="Enter payment amount"
-                    InputProps={{
-                      startAdornment: (
-                        <Typography sx={{ color: '#64748b', mr: 1, fontWeight: 600 }}>QAR</Typography>
-                      ),
-                    }}
-                    sx={{
-                      '& .MuiOutlinedInput-root': {
-                        borderRadius: '8px',
-                        backgroundColor: '#f8fafc',
-                        '& fieldset': {
-                          borderColor: '#e2e8f0',
+                  <Box sx={{ mb: 1 }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                      <AttachMoney sx={{ fontSize: 18, color: '#3f51b5' }} />
+                      <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                        Payment Amount (QAR)
+                      </Typography>
+                    </Box>
+                    <TextField
+                      fullWidth
+                      type="number"
+                      value={updatePaymentAmount}
+                      onChange={(e) => setUpdatePaymentAmount(e.target.value)}
+                      onWheel={(e) => (e.target as HTMLElement).blur()}
+                      placeholder="Enter payment amount"
+                      InputProps={{
+                        startAdornment: (
+                          <Typography sx={{ color: '#64748b', mr: 1, fontWeight: 600 }}>QAR</Typography>
+                        ),
+                      }}
+                      sx={{
+                        '& .MuiOutlinedInput-root': {
+                          borderRadius: '8px',
+                          backgroundColor: '#f8fafc',
+                          '& fieldset': {
+                            borderColor: '#e2e8f0',
+                          },
+                          '&:hover fieldset': {
+                            borderColor: '#3f51b5',
+                          },
+                          '&.Mui-focused fieldset': {
+                            borderColor: '#3f51b5',
+                          },
                         },
-                        '&:hover fieldset': {
-                          borderColor: '#10b981',
+                        '& input': {
+                          fontSize: '1.2rem',
+                          fontWeight: 700,
+                          color: '#1e293b',
                         },
-                        '&.Mui-focused fieldset': {
-                          borderColor: '#10b981',
-                        },
-                      },
-                      '& input': {
-                        fontSize: '1.2rem',
-                        fontWeight: 700,
-                        color: '#1e293b',
-                      },
-                    }}
-                  />
+                      }}
+                    />
+                  </Box>
                 </Grid>
 
                 {/* Info Note */}
                 <Grid item xs={12}>
                   <Card sx={{ 
-                    backgroundColor: '#f0fdf4', 
-                    border: '1px solid #86efac', 
+                    backgroundColor: '#eff6ff', 
+                    border: '1px solid #93c5fd', 
                     borderRadius: '8px', 
                     p: 2,
                   }}>
                     <Box sx={{ display: 'flex', gap: 1.5 }}>
-                      <InfoOutlined sx={{ fontSize: 20, color: '#10b981' }} />
+                      <InfoOutlined sx={{ fontSize: 20, color: '#3f51b5' }} />
                       <Box>
-                        <Typography variant="body2" sx={{ color: '#065f46', fontWeight: 600, mb: 0.5 }}>
+                        <Typography variant="body2" sx={{ color: '#1e40af', fontWeight: 600, mb: 0.5 }}>
                           Payment Distribution
                         </Typography>
-                        <Typography variant="caption" sx={{ color: '#047857', lineHeight: 1.6 }}>
+                        <Typography variant="caption" sx={{ color: '#1e3a8a', lineHeight: 1.6 }}>
                           The payment will be automatically distributed across outstanding orders, starting with the oldest orders first.
                         </Typography>
                       </Box>
@@ -6933,15 +6939,16 @@ We would be waiting for your valuable response upon this.`,
                       variant="outlined"
                       onClick={handleCloseOutstandingUpdateModal}
                       disabled={saving}
+                      startIcon={<Close />}
                       sx={{
-                        borderRadius: '8px',
                         textTransform: 'none',
-                        fontWeight: 600,
-                        borderColor: '#e2e8f0',
-                        color: '#64748b',
+                        borderRadius: '8px',
+                        px: 3,
+                        color: '#6b7280',
+                        borderColor: '#d1d5db',
                         '&:hover': {
-                          borderColor: '#cbd5e1',
-                          backgroundColor: '#f8fafc',
+                          borderColor: '#9ca3af',
+                          backgroundColor: '#f9fafb',
                         },
                       }}
                     >
@@ -6951,18 +6958,14 @@ We would be waiting for your valuable response upon this.`,
                       variant="contained"
                       onClick={handleSavePaymentUpdate}
                       disabled={saving || !updatePaymentAmount}
+                      startIcon={saving ? <CircularProgress size={20} color="inherit" /> : <AttachMoney />}
                       sx={{
-                        borderRadius: '8px',
                         textTransform: 'none',
-                        fontWeight: 600,
-                        background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                        boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)',
+                        borderRadius: '8px',
+                        px: 3,
+                        background: 'linear-gradient(135deg, #1e293b 0%, #3f51b5 100%)',
                         '&:hover': {
-                          background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
-                        },
-                        '&:disabled': {
-                          background: '#e2e8f0',
-                          color: '#94a3b8',
+                          background: 'linear-gradient(135deg, #0f172a 0%, #3949ab 100%)',
                         },
                       }}
                     >
