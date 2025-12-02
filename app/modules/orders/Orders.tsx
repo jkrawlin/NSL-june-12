@@ -1915,6 +1915,11 @@ We would be waiting for your valuable response upon this.`,
         message: `Successfully applied QAR ${paymentValue.toLocaleString()} to ${updatedCount} order(s)`, 
         severity: 'success' 
       });
+      
+      // Reload orders to refresh the outstanding tab
+      console.log('[Payment Update] Reloading orders to update outstanding tab');
+      await loadOrders();
+      
       handleCloseOutstandingUpdateModal();
     } catch (error) {
       console.error('[Payment Update] ========== ERROR UPDATING PAYMENT ==========');
