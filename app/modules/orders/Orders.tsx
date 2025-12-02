@@ -1811,13 +1811,21 @@ We would be waiting for your valuable response upon this.`,
   };
 
   const handleSavePaymentUpdate = async () => {
+    console.log('[Payment Update] ========== STARTING PAYMENT UPDATE ==========');
+    console.log('[Payment Update] Customer:', selectedOutstandingCustomer?.customer);
+    console.log('[Payment Update] Payment Amount Input:', updatePaymentAmount);
+
     if (!selectedOutstandingCustomer || !updatePaymentAmount) {
+      console.warn('[Payment Update] Missing customer or amount');
       setSnackbar({ open: true, message: 'Please enter a payment amount', severity: 'warning' });
       return;
     }
 
     const paymentValue = parseFloat(updatePaymentAmount);
+    console.log('[Payment Update] Parsed Payment Value:', paymentValue);
+    
     if (isNaN(paymentValue) || paymentValue <= 0) {
+      console.error('[Payment Update] Invalid payment value:', paymentValue);
       setSnackbar({ open: true, message: 'Please enter a valid payment amount', severity: 'error' });
       return;
     }
@@ -1826,6 +1834,9 @@ We would be waiting for your valuable response upon this.`,
       setSaving(true);
       let remainingPayment = paymentValue;
       let updatedCount = 0;
+      const orderJobNumbers: string[] = [];
+
+      console.log('[Payment Update] Total outstanding orders:', selectedOutstandingCustomer.orders.length);
 
       // Sort orders by date (oldest first) to apply payment chronologically
       const sortedOrders = [...selectedOutstandingCustomer.orders].sort((a, b) => {
@@ -1833,30 +1844,70 @@ We would be waiting for your valuable response upon this.`,
         const dateB = new Date(b.date).getTime();
         return dateA - dateB;
       });
+      console.log('[Payment Update] Orders sorted by date (oldest first)');
 
       // Apply payment to orders
       for (const orderData of sortedOrders) {
-        if (remainingPayment <= 0) break;
+        if (remainingPayment <= 0) {
+          console.log('[Payment Update] No remaining payment, stopping distribution');
+          break;
+        }
 
         const order = orderData.fullOrder;
         const currentOutstanding = parseFloat((order.outstanding || '0').toString());
         
-        if (currentOutstanding <= 0) continue;
+        console.log(`[Payment Update] Processing order ${order.jobNumber}`);
+        console.log(`[Payment Update]   - Current Outstanding: QAR ${currentOutstanding}`);
+        console.log(`[Payment Update]   - Current Paid Amount: QAR ${order.paidAmount || 0}`);
+        console.log(`[Payment Update]   - Remaining Payment Available: QAR ${remainingPayment}`);
+        
+        if (currentOutstanding <= 0) {
+          console.log(`[Payment Update]   - Skipping (no outstanding)`);
+          continue;
+        }
 
         const paymentForThisOrder = Math.min(remainingPayment, currentOutstanding);
         const newOutstanding = currentOutstanding - paymentForThisOrder;
         const newPaidAmount = parseFloat((order.paidAmount || '0').toString()) + paymentForThisOrder;
+
+        console.log(`[Payment Update]   - Payment Applied: QAR ${paymentForThisOrder}`);
+        console.log(`[Payment Update]   - New Outstanding: QAR ${newOutstanding}`);
+        console.log(`[Payment Update]   - New Paid Amount: QAR ${newPaidAmount}`);
 
         // Update order in Firestore
         await updateDoc(doc(db, 'orders', order.id), {
           paidAmount: newPaidAmount.toString(),
           outstanding: newOutstanding.toString(),
         });
+        console.log(`[Payment Update]   - ✓ Order updated in Firestore`);
 
         remainingPayment -= paymentForThisOrder;
         updatedCount++;
+        orderJobNumbers.push(order.jobNumber);
       }
 
+      console.log('[Payment Update] Payment distribution complete');
+      console.log('[Payment Update] Total orders updated:', updatedCount);
+      console.log('[Payment Update] Orders affected:', orderJobNumbers.join(', '));
+
+      // Create income record in the income collection for statistics
+      const today = new Date().toISOString().split('T')[0];
+      const incomeRecord = {
+        amount: paymentValue,
+        category: 'Order Payment',
+        description: `Payment from ${selectedOutstandingCustomer.customer} for ${updatedCount} order(s): ${orderJobNumbers.join(', ')}`,
+        date: today,
+        timestamp: new Date().toISOString(),
+        customerName: selectedOutstandingCustomer.customer,
+        orderCount: updatedCount,
+        orderJobNumbers: orderJobNumbers,
+      };
+
+      console.log('[Payment Update] Creating income record:', incomeRecord);
+      const incomeDocRef = await addDoc(collection(db, 'income'), incomeRecord);
+      console.log('[Payment Update] ✓ Income record created with ID:', incomeDocRef.id);
+
+      console.log('[Payment Update] ========== PAYMENT UPDATE SUCCESSFUL ==========');
       setSnackbar({ 
         open: true, 
         message: `Successfully applied QAR ${paymentValue.toLocaleString()} to ${updatedCount} order(s)`, 
@@ -1864,10 +1915,12 @@ We would be waiting for your valuable response upon this.`,
       });
       handleCloseOutstandingUpdateModal();
     } catch (error) {
-      console.error('Error updating payment:', error);
+      console.error('[Payment Update] ========== ERROR UPDATING PAYMENT ==========');
+      console.error('[Payment Update] Error details:', error);
       setSnackbar({ open: true, message: 'Failed to update payment', severity: 'error' });
     } finally {
       setSaving(false);
+      console.log('[Payment Update] Saving state set to false');
     }
   };
 
