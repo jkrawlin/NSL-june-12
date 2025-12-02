@@ -6963,6 +6963,7 @@ We would be waiting for your valuable response upon this.`,
                         textTransform: 'none',
                         borderRadius: '8px',
                         px: 3,
+                        color: 'white',
                         background: 'linear-gradient(135deg, #1e293b 0%, #3f51b5 100%)',
                         '&:hover': {
                           background: 'linear-gradient(135deg, #0f172a 0%, #3949ab 100%)',
