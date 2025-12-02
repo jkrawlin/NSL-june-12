@@ -1440,7 +1440,7 @@ export default function Statistics() {
                     {(() => {
                       const combinedRecords = [
                         ...getFilteredRecords().filteredIncome.map(r => ({ ...r, type: 'income' })), 
-                        ...getFilteredRecords().filteredExpense.map(r => ({ ...r, type: 'expense' }))
+                        ...getFilteredRecords().filteredExpense.map(r => ({ ...r, type: r.type || 'expense' }))
                       ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
                       
                       console.log('[Ledger Table] Rendering combined records:', combinedRecords.length);
