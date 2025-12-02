@@ -6958,15 +6958,18 @@ We would be waiting for your valuable response upon this.`,
                       variant="contained"
                       onClick={handleSavePaymentUpdate}
                       disabled={saving || !updatePaymentAmount}
-                      startIcon={saving ? <CircularProgress size={20} color="inherit" /> : <AttachMoney />}
+                      startIcon={saving ? <CircularProgress size={20} sx={{ color: '#fff' }} /> : <AttachMoney />}
                       sx={{
                         textTransform: 'none',
                         borderRadius: '8px',
                         px: 3,
-                        color: 'white',
+                        color: '#fff !important',
                         background: 'linear-gradient(135deg, #1e293b 0%, #3f51b5 100%)',
                         '&:hover': {
                           background: 'linear-gradient(135deg, #0f172a 0%, #3949ab 100%)',
+                        },
+                        '& .MuiButton-startIcon': {
+                          color: '#fff',
                         },
                       }}
                     >
