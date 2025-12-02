@@ -1493,7 +1493,7 @@ export default function Statistics() {
                             {record.type === 'income' ? (parseFloat(record.amount) || 0).toLocaleString() : '—'}
                           </TableCell>
                           <TableCell align="right" sx={{ color: '#dc2626', fontWeight: 700, fontFamily: 'monospace', fontSize: '1rem' }}>
-                            {record.type === 'expense' ? (parseFloat(record.amount) || 0).toLocaleString() : '—'}
+                            {(record.type === 'expense' || record.type === 'payroll') ? (parseFloat(record.amount) || 0).toLocaleString() : '—'}
                           </TableCell>
                           <TableCell align="center">
                             <IconButton
