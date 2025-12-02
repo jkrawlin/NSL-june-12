@@ -1854,21 +1854,23 @@ We would be waiting for your valuable response upon this.`,
         }
 
         const order = orderData.fullOrder;
-        const currentOutstanding = parseFloat((order.outstanding || '0').toString());
+        const currentOutstanding = parseFloat((order.outstanding || '0').toString().replace('QAR', '').trim());
+        const currentPaid = parseFloat((order.paidAmount || '0').toString().replace('QAR', '').trim());
+        const jobNum = order.jobNumber || orderData.jobNo || 'N/A';
         
-        console.log(`[Payment Update] Processing order ${order.jobNumber}`);
+        console.log(`[Payment Update] Processing order ${jobNum}`);
         console.log(`[Payment Update]   - Current Outstanding: QAR ${currentOutstanding}`);
-        console.log(`[Payment Update]   - Current Paid Amount: QAR ${order.paidAmount || 0}`);
+        console.log(`[Payment Update]   - Current Paid Amount: QAR ${currentPaid}`);
         console.log(`[Payment Update]   - Remaining Payment Available: QAR ${remainingPayment}`);
         
-        if (currentOutstanding <= 0) {
-          console.log(`[Payment Update]   - Skipping (no outstanding)`);
+        if (currentOutstanding <= 0 || isNaN(currentOutstanding)) {
+          console.log(`[Payment Update]   - Skipping (no outstanding or invalid amount)`);
           continue;
         }
 
         const paymentForThisOrder = Math.min(remainingPayment, currentOutstanding);
         const newOutstanding = currentOutstanding - paymentForThisOrder;
-        const newPaidAmount = parseFloat((order.paidAmount || '0').toString()) + paymentForThisOrder;
+        const newPaidAmount = currentPaid + paymentForThisOrder;
 
         console.log(`[Payment Update]   - Payment Applied: QAR ${paymentForThisOrder}`);
         console.log(`[Payment Update]   - New Outstanding: QAR ${newOutstanding}`);
@@ -1883,7 +1885,7 @@ We would be waiting for your valuable response upon this.`,
 
         remainingPayment -= paymentForThisOrder;
         updatedCount++;
-        orderJobNumbers.push(order.jobNumber);
+        orderJobNumbers.push(jobNum);
       }
 
       console.log('[Payment Update] Payment distribution complete');
@@ -6828,6 +6830,7 @@ We would be waiting for your valuable response upon this.`,
                     type="number"
                     value={updatePaymentAmount}
                     onChange={(e) => setUpdatePaymentAmount(e.target.value)}
+                    onWheel={(e) => (e.target as HTMLElement).blur()}
                     placeholder="Enter payment amount"
                     InputProps={{
                       startAdornment: (
