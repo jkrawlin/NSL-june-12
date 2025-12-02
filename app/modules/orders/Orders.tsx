@@ -2944,11 +2944,17 @@ We would be waiting for your valuable response upon this.`,
         completedAt: Timestamp.now(),
       });
       
-      // Add order amount to income collection
-      const amountValue = parseFloat(selectedOrder.amount.replace('QAR', '').trim());
-      if (!isNaN(amountValue) && amountValue > 0) {
+      // Add only the PAID amount to income collection (not the full amount if there's outstanding)
+      const totalAmount = parseFloat(selectedOrder.amount.replace('QAR', '').trim());
+      const paidAmount = selectedOrder.paidAmount 
+        ? parseFloat(selectedOrder.paidAmount.replace('QAR', '').trim()) 
+        : 0;
+      
+      // Only add income if there's actually a paid amount
+      if (!isNaN(paidAmount) && paidAmount > 0) {
+        console.log(`[Complete Order] Adding income: Paid amount QAR ${paidAmount} (Total: QAR ${totalAmount}, Outstanding: QAR ${outstanding})`);
         await addDoc(collection(db, 'income'), {
-          amount: amountValue,
+          amount: paidAmount, // Only record what was actually paid
           category: 'Order Revenue',
           description: `Order ${selectedOrder.jobNo} - ${selectedOrder.customer}${outstanding > 0 ? ` (Outstanding: QAR ${outstanding.toFixed(2)})` : ''}`,
           date: completionDate, // Use today's date for "Today In"
@@ -2956,6 +2962,8 @@ We would be waiting for your valuable response upon this.`,
           orderDate: selectedOrder.date, // Keep original order date for reference
           createdAt: Timestamp.now(),
         });
+      } else if (outstanding > 0) {
+        console.log(`[Complete Order] No income added - order has outstanding balance of QAR ${outstanding} with no payment yet`);
       }
       
       // Update drivers' total trips if drivers are assigned
