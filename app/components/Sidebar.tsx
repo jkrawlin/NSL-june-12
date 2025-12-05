@@ -63,10 +63,18 @@ interface Employee {
   qatarIdExpirationDate?: string;
 }
 
+interface Vehicle {
+  id: string;
+  plateNumber: string;
+  expirationDate?: string;
+  renewalDate?: string;
+}
+
 interface Notification {
   id: string;
-  employeeName: string;
+  name: string;
   type: 'renewal' | 'expiration';
+  category: 'employee' | 'vehicle';
   date: string;
   daysRemaining: number;
 }
@@ -78,19 +86,20 @@ export default function Sidebar({ selectedIndex, onSelect }: SidebarProps) {
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
 
   useEffect(() => {
-    checkQatarIdExpirations();
+    checkExpirations();
     // Check every hour
-    const interval = setInterval(checkQatarIdExpirations, 3600000);
+    const interval = setInterval(checkExpirations, 3600000);
     return () => clearInterval(interval);
   }, []);
 
-  const checkQatarIdExpirations = async () => {
+  const checkExpirations = async () => {
     try {
-      const employeesSnapshot = await getDocs(collection(db, 'employees'));
       const now = new Date();
       const thirtyDaysFromNow = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
       const alerts: Notification[] = [];
 
+      // Check employee Qatar ID expirations
+      const employeesSnapshot = await getDocs(collection(db, 'employees'));
       employeesSnapshot.forEach((doc) => {
         const employee = { id: doc.id, ...doc.data() } as Employee;
         
@@ -101,8 +110,9 @@ export default function Sidebar({ selectedIndex, onSelect }: SidebarProps) {
             const daysRemaining = Math.ceil((renewalDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
             alerts.push({
               id: `${employee.id}-renewal`,
-              employeeName: employee.name,
+              name: employee.name,
               type: 'renewal',
+              category: 'employee',
               date: employee.qatarIdRenewalDate,
               daysRemaining,
             });
@@ -116,9 +126,48 @@ export default function Sidebar({ selectedIndex, onSelect }: SidebarProps) {
             const daysRemaining = Math.ceil((expirationDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
             alerts.push({
               id: `${employee.id}-expiration`,
-              employeeName: employee.name,
+              name: employee.name,
               type: 'expiration',
+              category: 'employee',
               date: employee.qatarIdExpirationDate,
+              daysRemaining,
+            });
+          }
+        }
+      });
+
+      // Check vehicle expirations
+      const vehiclesSnapshot = await getDocs(collection(db, 'vehicles'));
+      vehiclesSnapshot.forEach((doc) => {
+        const vehicle = { id: doc.id, ...doc.data() } as Vehicle;
+        
+        // Check renewal date
+        if (vehicle.renewalDate) {
+          const renewalDate = new Date(vehicle.renewalDate);
+          if (renewalDate <= thirtyDaysFromNow && renewalDate >= now) {
+            const daysRemaining = Math.ceil((renewalDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+            alerts.push({
+              id: `${vehicle.id}-renewal`,
+              name: vehicle.plateNumber,
+              type: 'renewal',
+              category: 'vehicle',
+              date: vehicle.renewalDate,
+              daysRemaining,
+            });
+          }
+        }
+
+        // Check expiration date
+        if (vehicle.expirationDate) {
+          const expirationDate = new Date(vehicle.expirationDate);
+          if (expirationDate <= thirtyDaysFromNow && expirationDate >= now) {
+            const daysRemaining = Math.ceil((expirationDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+            alerts.push({
+              id: `${vehicle.id}-expiration`,
+              name: vehicle.plateNumber,
+              type: 'expiration',
+              category: 'vehicle',
+              date: vehicle.expirationDate,
               daysRemaining,
             });
           }
@@ -127,7 +176,7 @@ export default function Sidebar({ selectedIndex, onSelect }: SidebarProps) {
 
       setNotifications(alerts);
     } catch (error) {
-      console.error('Error checking Qatar ID expirations:', error);
+      console.error('Error checking expirations:', error);
     }
   };
 
@@ -139,9 +188,13 @@ export default function Sidebar({ selectedIndex, onSelect }: SidebarProps) {
     setAnchorEl(null);
   };
 
-  const handleNotificationItemClick = () => {
+  const handleNotificationItemClick = (category: 'employee' | 'vehicle') => {
     handleNotificationClose();
-    onSelect(5); // Navigate to Employees tab
+    if (category === 'employee') {
+      onSelect(5); // Navigate to Employees tab
+    } else {
+      onSelect(4); // Navigate to Vehicles tab
+    }
   };
 
   const handleLogout = async () => {
@@ -251,7 +304,7 @@ export default function Sidebar({ selectedIndex, onSelect }: SidebarProps) {
           notifications.map((notification) => (
             <MenuItem
               key={notification.id}
-              onClick={handleNotificationItemClick}
+              onClick={() => handleNotificationItemClick(notification.category)}
               sx={{
                 display: 'flex',
                 flexDirection: 'column',
@@ -264,11 +317,11 @@ export default function Sidebar({ selectedIndex, onSelect }: SidebarProps) {
               <Box sx={{ display: 'flex', alignItems: 'center', width: '100%', mb: 0.5 }}>
                 <WarningIcon sx={{ color: notification.daysRemaining <= 7 ? '#ef4444' : '#f59e0b', mr: 1, fontSize: 20 }} />
                 <Typography variant="body2" fontWeight={600}>
-                  {notification.employeeName}
+                  {notification.name}
                 </Typography>
               </Box>
               <Typography variant="caption" color="text.secondary" sx={{ pl: 3.5 }}>
-                Qatar ID {notification.type === 'renewal' ? 'Renewal' : 'Expiration'} in {notification.daysRemaining} day{notification.daysRemaining !== 1 ? 's' : ''}
+                {notification.category === 'employee' ? 'Qatar ID' : 'Vehicle'} {notification.type === 'renewal' ? 'Renewal' : 'Expiration'} in {notification.daysRemaining} day{notification.daysRemaining !== 1 ? 's' : ''}
               </Typography>
               <Typography variant="caption" color="text.secondary" sx={{ pl: 3.5, fontSize: '0.7rem' }}>
                 Due: {new Date(notification.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
