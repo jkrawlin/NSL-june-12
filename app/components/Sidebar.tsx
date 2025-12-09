@@ -190,6 +190,13 @@ export default function Sidebar({ selectedIndex, onSelect }: SidebarProps) {
 
   const handleNotificationItemClick = (category: 'employee' | 'vehicle') => {
     handleNotificationClose();
+    
+    // Block access to Employees tab for restricted user
+    if (category === 'employee' && isRestrictedUser) {
+      console.log('[Notification] Access to Employees tab blocked for restricted user');
+      return;
+    }
+    
     if (category === 'employee') {
       onSelect(5); // Navigate to Employees tab
     } else {

@@ -1273,15 +1273,20 @@ We would be waiting for your valuable response upon this.`,
     return `${year}-${month}-${day}`;
   };
 
-  const handleOpenModal = () => {
+  const handleOpenModal = async () => {
+    console.log('[New Order Modal] Opening modal...');
     if (!user) {
       setSnackbar({ open: true, message: 'Please login to create orders', severity: 'error' });
       return;
     }
+    // Generate NSLSHIP format invoice number
+    const nslshipNumber = await generateNextInvoiceNo();
+    console.log('[New Order Modal] Generated NSLSHIP invoice number:', nslshipNumber);
+    
     // Auto-fill job number, invoice number, and date
     setFormData({
       jobNumber: generateJobNumber(),
-      invoiceNumber: generateInvoiceNumber(),
+      invoiceNumber: nslshipNumber,
       customer: '',
       pickupLocation: '',
       deliveryLocation: '',
@@ -1291,6 +1296,7 @@ We would be waiting for your valuable response upon this.`,
       date: getTodayDate(),
       drivers: [] as string[],
     });
+    console.log('[New Order Modal] Form data initialized with invoice number:', nslshipNumber);
     setOpenModal(true);
   };
 
@@ -1410,11 +1416,17 @@ We would be waiting for your valuable response upon this.`,
       const paidAmount = parseFloat(formData.paidAmount) || 0;
       const outstanding = totalAmount - paidAmount;
       
+      console.log('[Save Order] Starting order save process...');
+      console.log('[Save Order] Form data invoice number:', formData.invoiceNumber);
       console.log('[Save Order] Assigned drivers:', formData.drivers);
+      
+      // Use the invoice number from form data (already in NSLSHIP format from modal opening)
+      const nslshipInvoiceNo = formData.invoiceNumber;
+      console.log('[Save Order] Using invoice number:', nslshipInvoiceNo);
       
       const orderData: Omit<Order, 'id'> = {
         jobNo: formData.jobNumber.startsWith('JOB-') ? formData.jobNumber : `JOB-${formData.jobNumber}`,
-        invoiceNo: formData.invoiceNumber.startsWith('INV-') ? formData.invoiceNumber : `INV-${formData.invoiceNumber}`,
+        invoiceNo: nslshipInvoiceNo,
         customer: formData.customer,
         pickup: formData.pickupLocation,
         delivery: formData.deliveryLocation,
@@ -1429,9 +1441,103 @@ We would be waiting for your valuable response upon this.`,
       };
 
       // Add to Firestore
-      await addDoc(collection(db, 'orders'), orderData);
+      console.log('[Save Order] Saving order to Firestore with invoice number:', nslshipInvoiceNo);
+      const newOrderRef = await addDoc(collection(db, 'orders'), orderData);
+      console.log('[Save Order] Order saved with ID:', newOrderRef.id);
       
-      setSnackbar({ open: true, message: 'Order saved successfully!', severity: 'success' });
+      console.log('[Save Order] Order saved, creating automatic receipt...');
+      console.log('[Save Order] Receipt will use invoice number:', nslshipInvoiceNo);
+      
+      // Automatically create receipt for the new order
+      const pickupDesc = formData.pickupLocation ? `From: ${formData.pickupLocation}` : '';
+      const deliveryDesc = formData.deliveryLocation ? `To: ${formData.deliveryLocation}` : '';
+      const defaultDesc = [pickupDesc, deliveryDesc].filter(Boolean).join(' / ');
+      
+      const autoReceiptData = {
+        invoiceNo: nslshipInvoiceNo,
+        invoiceDate: formData.date || new Date().toISOString().split('T')[0],
+        billTo: 'DHL Global Forwarding (Qatar) LLC, \nP.O.Box: 26360, Street No.850, Building No.85\nStreet No.820, Doha - Qatar',
+        shipTo: formData.customer,
+        customerRefNo: formData.jobNumber.startsWith('JOB-') ? formData.jobNumber : `JOB-${formData.jobNumber}`,
+        currency: 'QAR',
+        additionalInfo: '',
+        shippingMethod: 'LAND FREIGHT',
+        poc: '',
+        items: [
+          {
+            id: `item-${Date.now()}`,
+            quantity: '1',
+            item: 'Transport',
+            description: defaultDesc,
+            unitPrice: totalAmount.toFixed(2),
+            amount: totalAmount.toFixed(2),
+          },
+        ],
+      };
+      
+      console.log('[Save Order] Auto-receipt data prepared:', {
+        invoiceNo: autoReceiptData.invoiceNo,
+        customer: autoReceiptData.shipTo,
+        amount: totalAmount.toFixed(2)
+      });
+      
+      // Generate the receipt PDF
+      console.log('[Save Order] Generating receipt PDF...');
+      const receiptPdfBlob = await generateReceiptPDF(autoReceiptData);
+      console.log('[Save Order] Receipt PDF generated, blob size:', receiptPdfBlob?.size);
+      
+      if (receiptPdfBlob) {
+        // Upload receipt PDF to storage
+        const receiptFileName = `receipts/${orderData.jobNo}_${Date.now()}.pdf`;
+        console.log('[Save Order] Uploading receipt PDF to storage:', receiptFileName);
+        const receiptStorageRef = ref(storage, receiptFileName);
+        await uploadBytes(receiptStorageRef, receiptPdfBlob);
+        const autoReceiptUrl = await getDownloadURL(receiptStorageRef);
+        console.log('[Save Order] Receipt PDF uploaded, URL:', autoReceiptUrl);
+        
+        // Save receipt data to Firestore
+        const receiptDataToSave = {
+          ...autoReceiptData,
+          receiptUrl: autoReceiptUrl,
+          orderId: newOrderRef.id,
+          createdAt: Timestamp.now(),
+          updatedAt: Timestamp.now(),
+        };
+        console.log('[Save Order] Saving receipt data to Firestore...');
+        const autoReceiptDocRef = await addDoc(collection(db, 'receipts'), receiptDataToSave);
+        console.log('[Save Order] Receipt data saved with ID:', autoReceiptDocRef.id);
+        
+        // Update the order with receipt URL and receipt data ID
+        console.log('[Save Order] Updating order with receipt references...');
+        await updateDoc(newOrderRef, { 
+          receiptUrl: autoReceiptUrl,
+          receiptDataId: autoReceiptDocRef.id 
+        });
+        console.log('[Save Order] Order updated with receipt references');
+        
+        // Create standalone invoice record
+        const standaloneInvoiceData: StandaloneInvoice = {
+          invoiceNo: nslshipInvoiceNo,
+          invoiceDate: autoReceiptData.invoiceDate,
+          customer: formData.customer || 'N/A',
+          amount: `QAR ${totalAmount.toFixed(2)}`,
+          receiptUrl: autoReceiptUrl,
+          receiptDataId: autoReceiptDocRef.id,
+          createdAt: Timestamp.now(),
+        };
+        console.log('[Save Order] Creating standalone invoice record with invoice number:', nslshipInvoiceNo);
+        await addDoc(collection(db, 'standaloneInvoices'), standaloneInvoiceData);
+        console.log('[Save Order] Standalone invoice created');
+        
+        console.log('[Save Order] ===== Receipt creation complete =====');
+        console.log('[Save Order] Order ID:', newOrderRef.id);
+        console.log('[Save Order] Invoice Number:', nslshipInvoiceNo);
+        console.log('[Save Order] Receipt Data ID:', autoReceiptDocRef.id);
+      } else {
+        console.error('[Save Order] Failed to generate receipt PDF blob');
+      }
+      
+      setSnackbar({ open: true, message: 'Order and receipt saved successfully!', severity: 'success' });
       handleCloseModal();
       
       // Reload orders

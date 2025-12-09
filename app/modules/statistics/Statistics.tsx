@@ -2112,6 +2112,7 @@ export default function Statistics() {
                     <MenuItem value="Vehicle Rental">Vehicle Rental</MenuItem>
                     <MenuItem value="Insurance">Insurance</MenuItem>
                     <MenuItem value="Office Expenses">Office Expenses</MenuItem>
+                    <MenuItem value="Advance">Advance</MenuItem>
                     <MenuItem value="Other Expense">Other Expense</MenuItem>
                   </TextField>
                 </Box>
