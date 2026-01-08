@@ -103,10 +103,10 @@ export default function Sidebar({ selectedIndex, onSelect }: SidebarProps) {
       employeesSnapshot.forEach((doc) => {
         const employee = { id: doc.id, ...doc.data() } as Employee;
         
-        // Check renewal date
+        // Check renewal date (upcoming within 30 days or already past)
         if (employee.qatarIdRenewalDate) {
           const renewalDate = new Date(employee.qatarIdRenewalDate);
-          if (renewalDate <= thirtyDaysFromNow && renewalDate >= now) {
+          if (renewalDate <= thirtyDaysFromNow) {
             const daysRemaining = Math.ceil((renewalDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
             alerts.push({
               id: `${employee.id}-renewal`,
@@ -119,10 +119,10 @@ export default function Sidebar({ selectedIndex, onSelect }: SidebarProps) {
           }
         }
 
-        // Check expiration date
+        // Check expiration date (upcoming within 30 days or already expired)
         if (employee.qatarIdExpirationDate) {
           const expirationDate = new Date(employee.qatarIdExpirationDate);
-          if (expirationDate <= thirtyDaysFromNow && expirationDate >= now) {
+          if (expirationDate <= thirtyDaysFromNow) {
             const daysRemaining = Math.ceil((expirationDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
             alerts.push({
               id: `${employee.id}-expiration`,
@@ -141,10 +141,10 @@ export default function Sidebar({ selectedIndex, onSelect }: SidebarProps) {
       vehiclesSnapshot.forEach((doc) => {
         const vehicle = { id: doc.id, ...doc.data() } as Vehicle;
         
-        // Check renewal date
+        // Check renewal date (upcoming within 30 days or already past)
         if (vehicle.renewalDate) {
           const renewalDate = new Date(vehicle.renewalDate);
-          if (renewalDate <= thirtyDaysFromNow && renewalDate >= now) {
+          if (renewalDate <= thirtyDaysFromNow) {
             const daysRemaining = Math.ceil((renewalDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
             alerts.push({
               id: `${vehicle.id}-renewal`,
@@ -157,10 +157,10 @@ export default function Sidebar({ selectedIndex, onSelect }: SidebarProps) {
           }
         }
 
-        // Check expiration date
+        // Check expiration date (upcoming within 30 days or already expired)
         if (vehicle.expirationDate) {
           const expirationDate = new Date(vehicle.expirationDate);
-          if (expirationDate <= thirtyDaysFromNow && expirationDate >= now) {
+          if (expirationDate <= thirtyDaysFromNow) {
             const daysRemaining = Math.ceil((expirationDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
             alerts.push({
               id: `${vehicle.id}-expiration`,
@@ -322,16 +322,20 @@ export default function Sidebar({ selectedIndex, onSelect }: SidebarProps) {
               }}
             >
               <Box sx={{ display: 'flex', alignItems: 'center', width: '100%', mb: 0.5 }}>
-                <WarningIcon sx={{ color: notification.daysRemaining <= 7 ? '#ef4444' : '#f59e0b', mr: 1, fontSize: 20 }} />
+                <WarningIcon sx={{ color: notification.daysRemaining <= 0 ? '#dc2626' : notification.daysRemaining <= 7 ? '#ef4444' : '#f59e0b', mr: 1, fontSize: 20 }} />
                 <Typography variant="body2" fontWeight={600}>
                   {notification.name}
                 </Typography>
               </Box>
-              <Typography variant="caption" color="text.secondary" sx={{ pl: 3.5 }}>
-                {notification.category === 'employee' ? 'Qatar ID' : 'Vehicle'} {notification.type === 'renewal' ? 'Renewal' : 'Expiration'} in {notification.daysRemaining} day{notification.daysRemaining !== 1 ? 's' : ''}
+              <Typography variant="caption" sx={{ pl: 3.5, color: notification.daysRemaining <= 0 ? '#dc2626' : 'text.secondary', fontWeight: notification.daysRemaining <= 0 ? 600 : 400 }}>
+                {notification.category === 'employee' ? 'Qatar ID' : 'Vehicle'} {notification.type === 'renewal' ? 'Renewal' : 'Expiration'}{' '}
+                {notification.daysRemaining <= 0 
+                  ? `EXPIRED ${Math.abs(notification.daysRemaining)} day${Math.abs(notification.daysRemaining) !== 1 ? 's' : ''} ago`
+                  : `in ${notification.daysRemaining} day${notification.daysRemaining !== 1 ? 's' : ''}`
+                }
               </Typography>
               <Typography variant="caption" color="text.secondary" sx={{ pl: 3.5, fontSize: '0.7rem' }}>
-                Due: {new Date(notification.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                {notification.daysRemaining <= 0 ? 'Expired' : 'Due'}: {new Date(notification.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
               </Typography>
             </MenuItem>
           ))

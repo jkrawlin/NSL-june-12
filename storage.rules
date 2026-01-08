@@ -8,8 +8,25 @@ service firebase.storage {
       // Allow authenticated users to read receipts
       allow read: if request.auth != null;
 
+      // Allow authenticated users to delete receipts
+      allow delete: if request.auth != null;
+
       // Allow authenticated users to upload PDFs under 20MB
-      allow write: if request.auth != null
+      allow create, update: if request.auth != null
+                    && request.resource.contentType == 'application/pdf'
+                    && request.resource.size < 20 * 1024 * 1024;
+    }
+
+    // Quotations folder - authenticated users only
+    match /quotations/{allPaths=**} {
+      // Allow authenticated users to read quotations
+      allow read: if request.auth != null;
+
+      // Allow authenticated users to delete quotations
+      allow delete: if request.auth != null;
+
+      // Allow authenticated users to upload PDFs under 20MB
+      allow create, update: if request.auth != null
                     && request.resource.contentType == 'application/pdf'
                     && request.resource.size < 20 * 1024 * 1024;
     }
@@ -19,8 +36,11 @@ service firebase.storage {
       // Allow authenticated users to read employee documents
       allow read: if request.auth != null;
 
+      // Allow authenticated users to delete employee documents
+      allow delete: if request.auth != null;
+
       // Allow authenticated users to upload images and PDFs under 20MB
-      allow write: if request.auth != null
+      allow create, update: if request.auth != null
                     && (request.resource.contentType.matches('image/.*') 
                         || request.resource.contentType == 'application/pdf')
                     && request.resource.size < 20 * 1024 * 1024;

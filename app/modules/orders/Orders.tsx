@@ -33,6 +33,9 @@ import {
   ListItemText,
   Autocomplete,
   Divider,
+  FormControl,
+  InputLabel,
+  Select,
 } from '@mui/material';
 import {
   Search,
@@ -64,8 +67,11 @@ import {
   Schedule,
   DirectionsCar,
   InfoOutlined,
+  AccessTime,
+  Inventory,
+  Description,
 } from '@mui/icons-material';
-import { collection, addDoc, getDocs, query, orderBy, Timestamp, deleteDoc, doc, updateDoc, getDoc } from 'firebase/firestore';
+import { collection, addDoc, getDocs, query, orderBy, Timestamp, deleteDoc, doc, updateDoc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import { db, storage, auth } from '../../lib/firebase';
 import { useAuth } from '@/contexts/AuthContext';
@@ -184,11 +190,34 @@ export default function Orders({ initialAction, onActionComplete }: OrdersProps 
   const [openOutstandingViewModal, setOpenOutstandingViewModal] = useState(false);
   const [openPaymentModal, setOpenPaymentModal] = useState(false);
   const [openQuotationModal, setOpenQuotationModal] = useState(false);
+  const [openVoucherModal, setOpenVoucherModal] = useState(false);
+  const [voucherFormData, setVoucherFormData] = useState({
+    date: new Date().toISOString().split('T')[0],
+    voucherNo: '',
+    payableTo: '',
+    idNumber: '',
+    truckNumber: '',
+    invNumber: '',
+    paymentMode: 'CASH',
+    time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+    container: '',
+    customerName: '',
+    originLocation: 'DOHA',
+    destinationLocation: '',
+    items: [
+      { sn: 1, description: '', customerInv: '', vhRent: '', border1: '', border2: '', border3: '', border4: '', amount: '' }
+    ],
+    totalAmount: '',
+    paidInAdvance: '',
+    balance: '',
+    termsAndConditions: '',
+  });
   const [openLinkQuotationModal, setOpenLinkQuotationModal] = useState(false);
   const [openViewQuotationModal, setOpenViewQuotationModal] = useState(false);
   const [orders, setOrders] = useState<Order[]>([]);
   const [standaloneInvoices, setStandaloneInvoices] = useState<StandaloneInvoice[]>([]);
   const [quotations, setQuotations] = useState<Quotation[]>([]);
+  const [vouchers, setVouchers] = useState<any[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
@@ -199,6 +228,10 @@ export default function Orders({ initialAction, onActionComplete }: OrdersProps 
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [quotationAnchorEl, setQuotationAnchorEl] = useState<null | HTMLElement>(null);
   const [selectedQuotation, setSelectedQuotation] = useState<Quotation | null>(null);
+  const [voucherAnchorEl, setVoucherAnchorEl] = useState<null | HTMLElement>(null);
+  const [selectedVoucher, setSelectedVoucher] = useState<any | null>(null);
+  const [openViewVoucherModal, setOpenViewVoucherModal] = useState(false);
+  const [openEditVoucherModal, setOpenEditVoucherModal] = useState(false);
   const [receiptAnchorEl, setReceiptAnchorEl] = useState<null | HTMLElement>(null);
   const [selectedReceipt, setSelectedReceipt] = useState<{type: 'order' | 'standalone', data: Order | StandaloneInvoice} | null>(null);
   const [outstandingAnchorEl, setOutstandingAnchorEl] = useState<null | HTMLElement>(null);
@@ -266,22 +299,186 @@ We would be waiting for your valuable response upon this.`,
     amount: string;
   }
 
-  // Generate next invoice number based on existing receipts
+  // Generate next invoice number based on orders WITH RECEIPTS and standalone invoices
+  // Only count invoice numbers from orders that actually have receipts in the Receipt tab
   const generateNextInvoiceNo = () => {
+    console.log('[generateNextInvoiceNo] Starting invoice number generation...');
+    
+    // Get invoice numbers ONLY from orders that have receipts (receiptUrl exists)
+    const ordersWithReceipts = orders.filter(order => order.receiptUrl);
+    console.log('[generateNextInvoiceNo] Orders with receipts:', ordersWithReceipts.length);
+    
+    const orderInvoiceNumbers = ordersWithReceipts
+      .map(order => order.invoiceNo)
+      .filter(num => num && num.startsWith('NSLSHIP'))
+      .map(num => {
+        const match = num.match(/NSLSHIP(\d+)/);
+        return match ? parseInt(match[1]) : 0;
+      });
+    console.log('[generateNextInvoiceNo] Order invoice numbers (with receipts only):', orderInvoiceNumbers);
+    
     // Get all invoice numbers from standalone invoices
-    const invoiceNumbers = standaloneInvoices
+    const standaloneInvoiceNumbers = standaloneInvoices
       .map(inv => inv.invoiceNo)
       .filter(num => num && num.startsWith('NSLSHIP'))
       .map(num => {
         const match = num.match(/NSLSHIP(\d+)/);
         return match ? parseInt(match[1]) : 0;
       });
+    console.log('[generateNextInvoiceNo] Standalone invoice numbers:', standaloneInvoiceNumbers);
     
-    // Find the highest number
-    const maxNumber = invoiceNumbers.length > 0 ? Math.max(...invoiceNumbers) : 227;
+    // Combine all invoice numbers from Receipt tab
+    const allInvoiceNumbers = [...orderInvoiceNumbers, ...standaloneInvoiceNumbers];
+    console.log('[generateNextInvoiceNo] All invoice numbers in Receipt tab:', allInvoiceNumbers);
+    
+    // Find the highest number (default to 227 if no receipts exist)
+    const maxNumber = allInvoiceNumbers.length > 0 ? Math.max(...allInvoiceNumbers) : 227;
     const nextNumber = maxNumber + 1;
     
+    console.log('[generateNextInvoiceNo] Max number found:', maxNumber);
+    console.log('[generateNextInvoiceNo] Next invoice number will be:', `NSLSHIP${nextNumber}`);
+    
     return `NSLSHIP${nextNumber}`;
+  };
+
+  // Validate if an invoice number already exists (only in receipts)
+  const isInvoiceNumberTaken = (invoiceNo: string): boolean => {
+    const orderWithReceiptHasInvoice = orders.some(order => order.receiptUrl && order.invoiceNo === invoiceNo);
+    const standaloneHasInvoice = standaloneInvoices.some(inv => inv.invoiceNo === invoiceNo);
+    const isTaken = orderWithReceiptHasInvoice || standaloneHasInvoice;
+    console.log('[isInvoiceNumberTaken] Checking:', invoiceNo, '- Order with receipt has it:', orderWithReceiptHasInvoice, '- Standalone has it:', standaloneHasInvoice, '- Is taken:', isTaken);
+    return isTaken;
+  };
+
+  // Generate next voucher number based on current year
+  const generateNextVoucherNo = async () => {
+    const year = new Date().getFullYear();
+    const vouchersRef = collection(db, 'vouchers');
+    const vouchersSnapshot = await getDocs(vouchersRef);
+    const existingNumbers = vouchersSnapshot.docs
+      .map(doc => doc.data().voucherNo)
+      .filter(num => num && num.startsWith(`NSL/${year}/`))
+      .map(num => {
+        const match = num.match(/NSL\/\d{4}\/(\d+)/);
+        return match ? parseInt(match[1]) : 0;
+      });
+    const maxNumber = existingNumbers.length > 0 ? Math.max(...existingNumbers) : 0;
+    return `NSL/${year}/${String(maxNumber + 1).padStart(4, '0')}`;
+  };
+
+  // Handle voucher form field changes
+  const handleVoucherInputChange = (field: string, value: any) => {
+    setVoucherFormData(prev => {
+      const updated = { ...prev, [field]: value };
+      // Auto-calculate balance
+      if (field === 'totalAmount' || field === 'paidInAdvance') {
+        const total = parseFloat(updated.totalAmount) || 0;
+        const paid = parseFloat(updated.paidInAdvance) || 0;
+        updated.balance = String(total - paid);
+      }
+      return updated;
+    });
+  };
+
+  // Handle voucher item changes
+  const handleVoucherItemChange = (index: number, field: string, value: string) => {
+    setVoucherFormData(prev => {
+      const items = [...prev.items];
+      items[index] = { ...items[index], [field]: value };
+      
+      // Only auto-calculate amount if user is NOT directly editing the amount field
+      if (field !== 'amount') {
+        const vhRent = parseFloat(items[index].vhRent) || 0;
+        const border1 = parseFloat(items[index].border1) || 0;
+        const border2 = parseFloat(items[index].border2) || 0;
+        const border3 = parseFloat(items[index].border3) || 0;
+        const border4 = parseFloat(items[index].border4) || 0;
+        items[index].amount = String(vhRent + border1 + border2 + border3 + border4);
+      }
+      
+      // Calculate total amount
+      const totalAmount = items.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0);
+      return { ...prev, items, totalAmount: String(totalAmount), balance: String(totalAmount - (parseFloat(prev.paidInAdvance) || 0)) };
+    });
+  };
+
+  // Add new voucher item row
+  const addVoucherItem = () => {
+    setVoucherFormData(prev => ({
+      ...prev,
+      items: [...prev.items, { sn: prev.items.length + 1, description: '', customerInv: '', vhRent: '', border1: '', border2: '', border3: '', border4: '', amount: '' }]
+    }));
+  };
+
+  // Remove voucher item row
+  const removeVoucherItem = (index: number) => {
+    if (voucherFormData.items.length > 1) {
+      setVoucherFormData(prev => {
+        const items = prev.items.filter((_, i) => i !== index).map((item, i) => ({ ...item, sn: i + 1 }));
+        const totalAmount = items.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0);
+        return { ...prev, items, totalAmount: String(totalAmount), balance: String(totalAmount - (parseFloat(prev.paidInAdvance) || 0)) };
+      });
+    }
+  };
+
+  // Reset voucher form
+  const resetVoucherForm = () => {
+    setVoucherFormData({
+      date: new Date().toISOString().split('T')[0],
+      voucherNo: '',
+      payableTo: '',
+      idNumber: '',
+      truckNumber: '',
+      invNumber: '',
+      paymentMode: 'CASH',
+      time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      container: '',
+      customerName: '',
+      originLocation: 'DOHA',
+      destinationLocation: '',
+      items: [{ sn: 1, description: '', customerInv: '', vhRent: '', border1: '', border2: '', border3: '', border4: '', amount: '' }],
+      totalAmount: '',
+      paidInAdvance: '',
+      balance: '',
+      termsAndConditions: '',
+    });
+  };
+
+  // Open voucher modal with auto-generated voucher number
+  const openVoucherModalWithNumber = async () => {
+    const voucherNo = await generateNextVoucherNo();
+    setVoucherFormData(prev => ({
+      ...prev,
+      voucherNo,
+      date: new Date().toISOString().split('T')[0],
+      time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+    }));
+    setOpenVoucherModal(true);
+  };
+
+  // Save voucher to Firestore
+  const handleSaveVoucher = async () => {
+    if (!voucherFormData.payableTo) {
+      setSnackbar({ open: true, message: 'Please enter Payable To', severity: 'error' });
+      return;
+    }
+    setSaving(true);
+    try {
+      await addDoc(collection(db, 'vouchers'), {
+        ...voucherFormData,
+        createdAt: serverTimestamp(),
+        createdBy: user?.email || 'unknown',
+      });
+      setSnackbar({ open: true, message: 'Voucher created successfully', severity: 'success' });
+      setOpenVoucherModal(false);
+      resetVoucherForm();
+      loadVouchers(); // Reload vouchers to show the new one
+    } catch (error) {
+      console.error('Error saving voucher:', error);
+      setSnackbar({ open: true, message: 'Failed to save voucher', severity: 'error' });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const [receiptData, setReceiptData] = useState({
@@ -599,49 +796,85 @@ We would be waiting for your valuable response upon this.`,
       console.log('[Receipt PDF - Bill/Ship Boxes] Total box section height:', fixedBoxHeight + 6 + 4, 'mm');
 
       // Customer Ref / Total / Currency row
+      console.log('[Receipt PDF - Row 1] Starting Customer Ref / Total / Currency section');
       doc.setFontSize(9);
       const c1W = 60;
       const c2W = 60;
       const c3W = 60;
+      const headerRowHeight = 6;
+      const valueRowHeight = 6;
+      
+      // Header row
       doc.setFillColor(...lightGrey);
-      doc.rect(left, y, c1W, 6, 'FD');
-      doc.rect(left + c1W, y, c2W, 6, 'FD');
-      doc.rect(left + c1W + c2W, y, c3W, 6, 'FD');
+      doc.rect(left, y, c1W, headerRowHeight, 'FD');
+      doc.rect(left + c1W, y, c2W, headerRowHeight, 'FD');
+      doc.rect(left + c1W + c2W, y, c3W, headerRowHeight, 'FD');
       doc.setFont('helvetica','bold');
-      doc.text('CUSTOMER_REF_NO', left + 2, y + 4);
-      doc.text('TOTAL', left + c1W + 2, y + 4);
-      doc.text('CURRENCY', left + c1W + c2W + 2, y + 4);
-      y += 6;
+      doc.text('CUSTOMER_REF_NO', left + 2, y + headerRowHeight/2 + 1.5);
+      doc.text('TOTAL', left + c1W + 2, y + headerRowHeight/2 + 1.5);
+      doc.text('CURRENCY', left + c1W + c2W + 2, y + headerRowHeight/2 + 1.5);
+      y += headerRowHeight;
+      
+      // Value row - centered both horizontally and vertically
       doc.setFont('helvetica','normal');
-      doc.text(pdfData.customerRefNo || '', left + c1W - 2, y + 4, { align: 'right' });
+      const customerRefValue = pdfData.customerRefNo || '';
       const tot = pdfData.items.reduce((s, it) => s + (parseFloat(it.amount) || 0), 0);
-      doc.text(tot.toFixed(2), left + c1W + c2W - 2, y + 4, { align: 'right' });
-      doc.text(pdfData.currency || 'QAR', left + c1W + c2W + c3W - 2, y + 4, { align: 'right' });
-      doc.rect(left, y, c1W, 6);
-      doc.rect(left + c1W, y, c2W, 6);
-      doc.rect(left + c1W + c2W, y, c3W, 6);
+      const totalValue = tot.toFixed(2);
+      const currencyValue = pdfData.currency || 'QAR';
+      
+      console.log('[Receipt PDF - Row 1] Customer Ref:', customerRefValue);
+      console.log('[Receipt PDF - Row 1] Total:', totalValue);
+      console.log('[Receipt PDF - Row 1] Currency:', currencyValue);
+      
+      // Center values horizontally and vertically in their cells
+      doc.text(customerRefValue, left + c1W/2, y + valueRowHeight/2 + 1.5, { align: 'center' });
+      doc.text(totalValue, left + c1W + c2W/2, y + valueRowHeight/2 + 1.5, { align: 'center' });
+      doc.text(currencyValue, left + c1W + c2W + c3W/2, y + valueRowHeight/2 + 1.5, { align: 'center' });
+      
+      doc.rect(left, y, c1W, valueRowHeight);
+      doc.rect(left + c1W, y, c2W, valueRowHeight);
+      doc.rect(left + c1W + c2W, y, c3W, valueRowHeight);
       y += 10;
 
       // Additional Info / Shipping Method / POC row
+      console.log('[Receipt PDF - Row 2] Starting Additional Info / Shipping Method / POC section');
       const a1W = 60;
       const a2W = 60;
       const a3W = 60;
+      const addlHeaderHeight = 6;
+      const addlValueHeight = 8;
+      
+      // Header row
       doc.setFillColor(...lightGrey);
-      doc.rect(left, y, a1W, 6, 'FD');
-      doc.rect(left + a1W, y, a2W, 6, 'FD');
-      doc.rect(left + a1W + a2W, y, a3W, 6, 'FD');
+      doc.rect(left, y, a1W, addlHeaderHeight, 'FD');
+      doc.rect(left + a1W, y, a2W, addlHeaderHeight, 'FD');
+      doc.rect(left + a1W + a2W, y, a3W, addlHeaderHeight, 'FD');
       doc.setFont('helvetica','bold');
-      doc.text('ADDITIONAL_INFO', left + 2, y + 4);
-      doc.text('SHIPPING_METHOD', left + a1W + 2, y + 4);
-      doc.text('POC', left + a1W + a2W + 2, y + 4);
-      y += 6;
-      const addl = doc.splitTextToSize(pdfData.additionalInfo || '', a1W - 4);
-      doc.setFont('helvetica','normal'); doc.text(addl, left + 2, y + 3);
-      doc.setFont('helvetica','bold'); doc.text(pdfData.shippingMethod || 'LAND FREIGHT', left + a1W + a2W/2, y + 4, { align: 'center' });
-      doc.setFont('helvetica','normal'); doc.text(pdfData.poc || '', left + a1W + a2W + a3W - 2, y + 4, { align: 'right' });
-      doc.rect(left, y, a1W, 8);
-      doc.rect(left + a1W, y, a2W, 8);
-      doc.rect(left + a1W + a2W, y, a3W, 8);
+      doc.text('ADDITIONAL_INFO', left + 2, y + addlHeaderHeight/2 + 1.5);
+      doc.text('SHIPPING_METHOD', left + a1W + 2, y + addlHeaderHeight/2 + 1.5);
+      doc.text('POC', left + a1W + a2W + 2, y + addlHeaderHeight/2 + 1.5);
+      y += addlHeaderHeight;
+      
+      // Value row - centered both horizontally and vertically
+      const additionalInfoValue = pdfData.additionalInfo || '';
+      const shippingMethodValue = pdfData.shippingMethod || 'LAND FREIGHT';
+      const pocValue = pdfData.poc || '';
+      
+      console.log('[Receipt PDF - Row 2] Additional Info:', additionalInfoValue);
+      console.log('[Receipt PDF - Row 2] Shipping Method:', shippingMethodValue);
+      console.log('[Receipt PDF - Row 2] POC:', pocValue);
+      
+      const addl = doc.splitTextToSize(additionalInfoValue, a1W - 4);
+      doc.setFont('helvetica','normal'); 
+      doc.text(addl, left + a1W/2, y + addlValueHeight/2 + 1, { align: 'center' });
+      doc.setFont('helvetica','bold'); 
+      doc.text(shippingMethodValue, left + a1W + a2W/2, y + addlValueHeight/2 + 1.5, { align: 'center' });
+      doc.setFont('helvetica','normal'); 
+      doc.text(pocValue, left + a1W + a2W + a3W/2, y + addlValueHeight/2 + 1.5, { align: 'center' });
+      
+      doc.rect(left, y, a1W, addlValueHeight);
+      doc.rect(left + a1W, y, a2W, addlValueHeight);
+      doc.rect(left + a1W + a2W, y, a3W, addlValueHeight);
       y += 11;
 
       console.log('[Receipt PDF] ===== STARTING TABLE SECTION =====');
@@ -705,7 +938,7 @@ We would be waiting for your valuable response upon this.`,
         foot: [amountRow as any],
         theme: 'grid',
         headStyles: { fillColor: lightGrey as any, textColor: 0, fontStyle: 'bold', fontSize: 9, halign: 'center' as const },
-        bodyStyles: { fontSize: 8, textColor: 0, minCellHeight: minCellHeight },
+        bodyStyles: { fontSize: 9, textColor: 0, minCellHeight: minCellHeight, fontStyle: 'bold' },
         footStyles: { fillColor: [255, 255, 255], textColor: 0, fontSize: 9, lineWidth: 0.4, lineColor: border as any },
         columnStyles: {
           0: { cellWidth: 18, halign: 'center' as const },
@@ -751,9 +984,25 @@ We would be waiting for your valuable response upon this.`,
       
       console.log('[Receipt PDF] Bank info box added at Y:', bankBoxY);
       
-      const sigY = bankBoxY + bankBoxH + 3; // Signature position below bank info box
-
-      // Signature (left) only
+      // Calculate footer position
+      let footerYPos = pageHeight - 25;
+      try {
+        const footerImg = await loadImage('/receipt media/footer.jpg');
+        const fW = pxToMm(footerImg.naturalWidth);
+        const fH = pxToMm(footerImg.naturalHeight);
+        const fScale = Math.min(1, width / fW);
+        const footerHeightCalc = fH * fScale;
+        footerYPos = pageHeight - footerHeightCalc - 5;
+      } catch {}
+      
+      // Content area: from bank box bottom to footer top
+      const contentTop = bankBoxY + bankBoxH + 5; // 5mm below bank box
+      const contentBottom = footerYPos - 5; // 5mm above footer
+      const contentHeight = contentBottom - contentTop;
+      const contentMidY = contentTop + (contentHeight / 2);
+      
+      // Signature on left side
+      const sigY = contentTop + 5;
       try {
         const sigImg = await loadImage('/receipt media/signature.png');
         const sigNW = pxToMm(sigImg.naturalWidth);
@@ -764,55 +1013,42 @@ We would be waiting for your valuable response upon this.`,
         doc.addImage(sigImg, 'PNG', left, sigY, dSW, dSH);
       } catch {}
 
-      const labelsY = sigY + 20;
-      console.log('[Receipt PDF] Labels Y position:', labelsY);
-
-      // Labels below signature
-      doc.setFontSize(8);
-      doc.setFont('helvetica','normal');
-      doc.text('Accounts Dept.', left, labelsY);
-      const receiverText = 'Receiver Name, Signature and Stamp';
-      doc.text(receiverText, left + width, labelsY, { align: 'right' });
-      
-      // Seal centered between bank box and thank you text
-      const sealCenterY = bankBoxY + bankBoxH + ((labelsY - (bankBoxY + bankBoxH)) / 2);
+      // Seal centered - bigger and vertically centered in content area
       try {
         const sealImg = await loadImage('/receipt media/seal.jpg');
         const sealNW = pxToMm(sealImg.naturalWidth);
         const sealNH = pxToMm(sealImg.naturalHeight);
-        const sealSc = Math.min(1, 20 / sealNW);
+        const sealSc = Math.min(1, 45 / sealNW); // Bigger seal (45mm)
         const dSealW = sealNW * sealSc;
         const dSealH = sealNH * sealSc;
-        const sealX = left + (width/2) - (dSealW/2);
-        const sealY = sealCenterY - (dSealH / 2);
+        const sealX = left + (width / 2) - (dSealW / 2);
+        const sealY = contentMidY - (dSealH / 2); // Center vertically
         doc.addImage(sealImg, 'JPEG', sealX, sealY, dSealW, dSealH);
-        console.log('[Receipt PDF] Seal positioned at Y:', sealY, 'centered between bank box and labels');
+        console.log('[Receipt PDF] Seal positioned at Y:', sealY);
       } catch {}
-      
-      // Thank you message centered on the same line as labels
-      doc.setFont('helvetica','italic');
-      doc.text('Thank you for your business!', pageWidth/2, labelsY, { align: 'center' });
-      console.log('[Generate PDF] Final Y position after thank you:', labelsY, 'Page height:', pageHeight);
 
-      // Footer banner - position at bottom of page
+      // Labels just above footer - lowered more
+      const labelsY = footerYPos - 3;
+      doc.setFontSize(8);
+      doc.setFont('helvetica', 'normal');
+      doc.text('Accounts Dept.', left, labelsY);
+      doc.text('Receiver Name, Signature and Stamp', left + width, labelsY, { align: 'right' });
+      
+      // Thank you message centered
+      doc.setFont('helvetica', 'italic');
+      doc.text('Thank you for your business!', pageWidth / 2, labelsY, { align: 'center' });
+      console.log('[Receipt PDF] Labels Y position:', labelsY);
+
+      // Footer banner
       try {
-        console.log('[Generate PDF] Loading footer image...');
         const footer = await loadImage('/receipt media/footer.jpg');
-        console.log('[Generate PDF] Footer image loaded successfully');
         const fW = pxToMm(footer.naturalWidth);
         const fH = pxToMm(footer.naturalHeight);
         const fScale = Math.min(1, width / fW);
         const dFW = fW * fScale;
         const dFH = fH * fScale;
-        console.log('[Generate PDF] Footer dimensions:', { originalW: fW, originalH: fH, scaledW: dFW, scaledH: dFH, scale: fScale });
-        
-        // Position footer at bottom of page (15mm from bottom)
-        const footerY = pageHeight - dFH - 15;
-        console.log('[Generate PDF] Adding footer at bottom position:', { x: left, y: footerY, width: dFW, height: dFH });
-        console.log('[Generate PDF] Footer will render from Y:', footerY, 'to Y:', footerY + dFH, '(page height:', pageHeight, ')');
-        
-        doc.addImage(footer, 'JPEG', left, footerY, dFW, dFH);
-        console.log('[Generate PDF] Footer added successfully at bottom of page');
+        doc.addImage(footer, 'JPEG', left, footerYPos, dFW, dFH);
+        console.log('[Generate PDF] Footer added at Y:', footerYPos);
       } catch (error) {
         console.error('[Generate PDF] Error loading footer:', error);
       }
@@ -934,30 +1170,41 @@ We would be waiting for your valuable response upon this.`,
       y = billShipHeaderY + metaH + fixedBoxH + 2;
 
       // Customer Ref / Total Amount / Currency (header row)
+      console.log('[Receipt PDF - Row 1] Starting Customer Ref / Total / Currency section');
       const c1W = 60, c2W = 76, c3W = width - c1W - c2W; // align to screenshot proportions
       doc.setFillColor(...lightGrey);
       doc.rect(left, y, c1W, metaH, 'F');
       doc.rect(left + c1W, y, c2W, metaH, 'F');
       doc.rect(left + c1W + c2W, y, c3W, metaH, 'F');
       doc.setTextColor(0,0,0); doc.setFont('helvetica','bold');
-      doc.text('Customer Ref.No.', left + 2, y + 4);
-      doc.text('TOTAL INVOICE AMOUNT', left + c1W + 2, y + 4);
-      doc.text('CURRENCY', left + c1W + c2W + 2, y + 4);
+      doc.text('Customer Ref.No.', left + 2, y + metaH/2 + 1);
+      doc.text('TOTAL INVOICE AMOUNT', left + c1W + 2, y + metaH/2 + 1);
+      doc.text('CURRENCY', left + c1W + c2W + 2, y + metaH/2 + 1);
       y += metaH;
-      // Values row
+      
+      // Values row - centered both horizontally and vertically
+      const customerRefVal = receiptData.customerRefNo || '';
+      const totalVal = formatMoney(totalAmount());
+      const currencyVal = receiptData.currency || 'QAR';
+      
+      console.log('[Receipt PDF - Row 1] Customer Ref:', customerRefVal);
+      console.log('[Receipt PDF - Row 1] Total:', totalVal);
+      console.log('[Receipt PDF - Row 1] Currency:', currencyVal);
+      
       doc.setFillColor(255,255,255);
       doc.rect(left, y, c1W, metaH, 'S');
       doc.rect(left + c1W, y, c2W, metaH, 'S');
       doc.rect(left + c1W + c2W, y, c3W, metaH, 'S');
       doc.setFont('helvetica','normal');
-      doc.text(receiptData.customerRefNo || '', left + c1W - 2, y + 4, { align: 'right' });
+      doc.text(customerRefVal, left + c1W/2, y + metaH/2 + 1, { align: 'center' });
       doc.setFont('helvetica','bold');
-      doc.text(formatMoney(totalAmount()), left + c1W + c2W - 2, y + 4, { align: 'right' });
+      doc.text(totalVal, left + c1W + c2W/2, y + metaH/2 + 1, { align: 'center' });
       doc.setFont('helvetica','normal');
-      doc.text(receiptData.currency || 'QAR', left + c1W + c2W + c3W - 2, y + 4, { align: 'right' });
+      doc.text(currencyVal, left + c1W + c2W + c3W/2, y + metaH/2 + 1, { align: 'center' });
       y += metaH + 1.5;
 
       // Additional / Shipping Method / POC (header + values)
+      console.log('[Receipt PDF - Row 2] Starting Additional Info / Shipping Method / POC section');
       const h2 = metaH; const v2 = metaH;
       const a1W = 70, a2W = 67, a3W = width - a1W - a2W;
       doc.setFillColor(...lightGrey);
@@ -965,20 +1212,31 @@ We would be waiting for your valuable response upon this.`,
       doc.rect(left + a1W, y, a2W, h2, 'F');
       doc.rect(left + a1W + a2W, y, a3W, h2, 'F');
       doc.setTextColor(0,0,0); doc.setFont('helvetica','bold');
-      doc.text('Additional information', left + 2, y + 4);
-      doc.text('Shipping Method', left + a1W + 2, y + 4);
-      doc.text('DHL POC', left + a1W + a2W + 2, y + 4);
+      doc.text('Additional information', left + 2, y + h2/2 + 1);
+      doc.text('Shipping Method', left + a1W + 2, y + h2/2 + 1);
+      doc.text('DHL POC', left + a1W + a2W + 2, y + h2/2 + 1);
       y += h2;
-      // values
+      
+      // Values - centered both horizontally and vertically
+      const additionalVal = receiptData.additionalInfo || '';
+      const shippingVal = receiptData.shippingMethod || 'LAND FREIGHT';
+      const pocVal = receiptData.poc || '';
+      
+      console.log('[Receipt PDF - Row 2] Additional Info:', additionalVal);
+      console.log('[Receipt PDF - Row 2] Shipping Method:', shippingVal);
+      console.log('[Receipt PDF - Row 2] POC:', pocVal);
+      
       doc.setFillColor(255,255,255);
       doc.rect(left, y, a1W, v2, 'S');
       doc.rect(left + a1W, y, a2W, v2, 'S');
       doc.rect(left + a1W + a2W, y, a3W, v2, 'S');
       doc.setFont('helvetica','normal');
-      const addl = doc.splitTextToSize(receiptData.additionalInfo || '', a1W - 4);
-      doc.text(addl, left + 2, y + 4);
-      doc.setFont('helvetica','bold'); doc.text(receiptData.shippingMethod || 'LAND FREIGHT', left + a1W + a2W/2, y + 4, { align: 'center' });
-      doc.setFont('helvetica','normal'); doc.text(receiptData.poc || '', left + a1W + a2W + a3W - 2, y + 4, { align: 'right' });
+      const addl = doc.splitTextToSize(additionalVal, a1W - 4);
+      doc.text(addl, left + a1W/2, y + v2/2 + 1, { align: 'center' });
+      doc.setFont('helvetica','bold'); 
+      doc.text(shippingVal, left + a1W + a2W/2, y + v2/2 + 1, { align: 'center' });
+      doc.setFont('helvetica','normal'); 
+      doc.text(pocVal, left + a1W + a2W + a3W/2, y + v2/2 + 1, { align: 'center' });
       y += v2 + 2;
 
       // Items table using precise widths
@@ -996,8 +1254,8 @@ We would be waiting for your valuable response upon this.`,
         body,
         theme: 'grid',
         styles: { lineWidth: 0.3 },
-        headStyles: { fillColor: [209,213,219], textColor: [0,0,0], fontStyle: 'bold', fontSize: 8 },
-        bodyStyles: { fontSize: 8, cellPadding: 2 },
+        headStyles: { fillColor: [209,213,219], textColor: [0,0,0], fontStyle: 'bold', fontSize: 9 },
+        bodyStyles: { fontSize: 9, cellPadding: 2, fontStyle: 'bold' },
         columnStyles: {
           0: { cellWidth: colW[0] },
           1: { cellWidth: colW[1] },
@@ -1068,7 +1326,7 @@ We would be waiting for your valuable response upon this.`,
         const fScale = Math.min(1, width / nFW);
         const fW = nFW * fScale; const fH = nFH * fScale;
         console.log('[Export PDF] Footer dimensions:', { nFW, nFH, fW, fH, fScale });
-        doc.addImage(footer, 'JPEG', left, pageHeight - fH - 12, fW, fH);
+        doc.addImage(footer, 'JPEG', left, pageHeight - fH - 5, fW, fH); // Lowered footer to 5mm from bottom
         console.log('[Export PDF] Footer added successfully');
       } catch (error) {
         console.error('[Export PDF] Error loading footer:', error);
@@ -1091,6 +1349,7 @@ We would be waiting for your valuable response upon this.`,
     loadDrivers();
     loadVehicles();
     loadStandaloneInvoices();
+    loadVouchers();
   }, []);
 
   // Handle initial action from dashboard
@@ -1145,6 +1404,19 @@ We would be waiting for your valuable response upon this.`,
       setStandaloneInvoices(invoicesList);
     } catch (error) {
       console.error('[Standalone Invoices] Error loading:', error);
+    }
+  };
+
+  const loadVouchers = async () => {
+    try {
+      console.log('[Vouchers] Loading vouchers...');
+      const q = query(collection(db, 'vouchers'), orderBy('createdAt', 'desc'));
+      const snapshot = await getDocs(q);
+      const vouchersList = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      console.log('[Vouchers] Loaded', vouchersList.length, 'vouchers');
+      setVouchers(vouchersList);
+    } catch (error) {
+      console.error('[Vouchers] Error loading:', error);
     }
   };
 
@@ -1219,7 +1491,7 @@ We would be waiting for your valuable response upon this.`,
   };
 
   const handleTabChange = (event: React.SyntheticEvent, newValue: number) => {
-    console.log(`[Orders Tab Change] Switching to tab ${newValue}: ${['Overview', 'Completed', 'On Process', 'Outstanding', 'Receipt', 'Quotation', 'Track Fleet'][newValue]}`);
+    console.log(`[Orders Tab Change] Switching to tab ${newValue}: ${['Overview', 'Completed', 'On Process', 'Outstanding', 'Invoice', 'Quotation', 'Track Fleet', 'Vouchers'][newValue]}`);
     setActiveTab(newValue);
   };
 
@@ -1458,7 +1730,7 @@ We would be waiting for your valuable response upon this.`,
         invoiceDate: formData.date || new Date().toISOString().split('T')[0],
         billTo: 'DHL Global Forwarding (Qatar) LLC, \nP.O.Box: 26360, Street No.850, Building No.85\nStreet No.820, Doha - Qatar',
         shipTo: formData.customer,
-        customerRefNo: formData.jobNumber.startsWith('JOB-') ? formData.jobNumber : `JOB-${formData.jobNumber}`,
+        customerRefNo: '', // Leave empty for receipts created through orders
         currency: 'QAR',
         additionalInfo: '',
         shippingMethod: 'LAND FREIGHT',
@@ -1515,19 +1787,9 @@ We would be waiting for your valuable response upon this.`,
         });
         console.log('[Save Order] Order updated with receipt references');
         
-        // Create standalone invoice record
-        const standaloneInvoiceData: StandaloneInvoice = {
-          invoiceNo: nslshipInvoiceNo,
-          invoiceDate: autoReceiptData.invoiceDate,
-          customer: formData.customer || 'N/A',
-          amount: `QAR ${totalAmount.toFixed(2)}`,
-          receiptUrl: autoReceiptUrl,
-          receiptDataId: autoReceiptDocRef.id,
-          createdAt: Timestamp.now(),
-        };
-        console.log('[Save Order] Creating standalone invoice record with invoice number:', nslshipInvoiceNo);
-        await addDoc(collection(db, 'standaloneInvoices'), standaloneInvoiceData);
-        console.log('[Save Order] Standalone invoice created');
+        // NOTE: Do NOT create standalone invoice for orders - the order itself has the receipt attached
+        // Standalone invoices are only for receipts that are NOT linked to any order
+        console.log('[Save Order] Receipt is linked to order, skipping standalone invoice creation');
         
         console.log('[Save Order] ===== Receipt creation complete =====');
         console.log('[Save Order] Order ID:', newOrderRef.id);
@@ -1856,6 +2118,370 @@ We would be waiting for your valuable response upon this.`,
   const handleQuotationMenuClose = () => {
     setQuotationAnchorEl(null);
     setSelectedQuotation(null);
+  };
+
+  const handleVoucherMenuOpen = (event: React.MouseEvent<HTMLElement>, voucher: any) => {
+    setVoucherAnchorEl(event.currentTarget);
+    setSelectedVoucher(voucher);
+  };
+
+  const handleVoucherMenuClose = () => {
+    setVoucherAnchorEl(null);
+    setSelectedVoucher(null);
+  };
+
+  const handleViewVoucher = () => {
+    setVoucherAnchorEl(null);
+    setOpenViewVoucherModal(true);
+  };
+
+  const handleEditVoucher = () => {
+    if (selectedVoucher) {
+      setVoucherFormData({
+        date: selectedVoucher.date || new Date().toISOString().split('T')[0],
+        voucherNo: selectedVoucher.voucherNo || '',
+        payableTo: selectedVoucher.payableTo || '',
+        idNumber: selectedVoucher.idNumber || '',
+        truckNumber: selectedVoucher.truckNumber || '',
+        invNumber: selectedVoucher.invNumber || '',
+        paymentMode: selectedVoucher.paymentMode || 'CASH',
+        time: selectedVoucher.time || '',
+        container: selectedVoucher.container || '',
+        customerName: selectedVoucher.customerName || '',
+        originLocation: selectedVoucher.originLocation || 'DOHA',
+        destinationLocation: selectedVoucher.destinationLocation || '',
+        items: selectedVoucher.items || [{ sn: 1, description: '', customerInv: '', vhRent: '', border1: '', border2: '', border3: '', border4: '', amount: '' }],
+        totalAmount: selectedVoucher.totalAmount || '',
+        paidInAdvance: selectedVoucher.paidInAdvance || '',
+        balance: selectedVoucher.balance || '',
+        termsAndConditions: selectedVoucher.termsAndConditions || '',
+      });
+      setVoucherAnchorEl(null);
+      setOpenEditVoucherModal(true);
+    }
+  };
+
+  const handleDeleteVoucher = async () => {
+    if (selectedVoucher && confirm('Are you sure you want to delete this voucher?')) {
+      try {
+        await deleteDoc(doc(db, 'vouchers', selectedVoucher.id));
+        setSnackbar({ open: true, message: 'Voucher deleted successfully', severity: 'success' });
+        loadVouchers();
+      } catch (error) {
+        console.error('Error deleting voucher:', error);
+        setSnackbar({ open: true, message: 'Failed to delete voucher', severity: 'error' });
+      }
+    }
+    setVoucherAnchorEl(null);
+    setSelectedVoucher(null);
+  };
+
+  const handleUpdateVoucher = async () => {
+    if (!selectedVoucher) return;
+    setSaving(true);
+    try {
+      await updateDoc(doc(db, 'vouchers', selectedVoucher.id), {
+        ...voucherFormData,
+        updatedAt: serverTimestamp(),
+      });
+      setSnackbar({ open: true, message: 'Voucher updated successfully', severity: 'success' });
+      setOpenEditVoucherModal(false);
+      setSelectedVoucher(null);
+      resetVoucherForm();
+      loadVouchers();
+    } catch (error) {
+      console.error('Error updating voucher:', error);
+      setSnackbar({ open: true, message: 'Failed to update voucher', severity: 'error' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const generateVoucherPDF = async (voucher: any) => {
+    try {
+      const jsPDF = (await import('jspdf')).default;
+      const autoTable = (await import('jspdf-autotable')).default;
+      
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const pageWidth = 210;
+      const left = 10;
+      const right = 200;
+      const width = right - left;
+      let y = 10;
+
+      // Colors matching Excel template
+      const goldColor: [number, number, number] = [191, 144, 0]; // Gold/brown for headers
+      const lightYellow: [number, number, number] = [255, 242, 204]; // Light yellow background
+      const borderColor: [number, number, number] = [0, 0, 0]; // Black borders
+      const textBlack: [number, number, number] = [0, 0, 0];
+
+      // Helper to draw bordered cell with text clipping
+      const drawCell = (x: number, yPos: number, w: number, h: number, text: string, options?: { 
+        fill?: [number, number, number], 
+        bold?: boolean, 
+        fontSize?: number,
+        align?: 'left' | 'center' | 'right',
+        textColor?: [number, number, number]
+      }) => {
+        if (options?.fill) {
+          doc.setFillColor(...options.fill);
+          doc.rect(x, yPos, w, h, 'F');
+        }
+        doc.setDrawColor(...borderColor);
+        doc.rect(x, yPos, w, h, 'S');
+        doc.setFont('helvetica', options?.bold ? 'bold' : 'normal');
+        doc.setFontSize(options?.fontSize || 9);
+        doc.setTextColor(...(options?.textColor || textBlack));
+        
+        // Truncate text if it's too wide for the cell
+        let displayText = String(text || '');
+        const padding = 2;
+        const maxWidth = w - (padding * 2); // Leave padding on each side
+        
+        // Set font before measuring
+        doc.setFont('helvetica', options?.bold ? 'bold' : 'normal');
+        doc.setFontSize(options?.fontSize || 9);
+        
+        let textWidth = doc.getTextWidth(displayText);
+        if (textWidth > maxWidth && displayText.length > 0) {
+          // Truncate character by character until it fits with ellipsis
+          let truncated = displayText;
+          while (doc.getTextWidth(truncated + '...') > maxWidth && truncated.length > 0) {
+            truncated = truncated.slice(0, -1);
+          }
+          displayText = truncated.length > 0 ? truncated + '...' : '';
+        }
+        
+        const textX = options?.align === 'center' ? x + w / 2 : options?.align === 'right' ? x + w - padding : x + padding;
+        const textAlign = options?.align || 'left';
+        doc.text(displayText, textX, yPos + h / 2 + 1, { align: textAlign === 'left' ? undefined : textAlign, baseline: 'middle' });
+      };
+
+      // Load and add header image
+      try {
+        const header = await loadImage('/receipt media/header.jpg');
+        const nW = pxToMm(header.naturalWidth);
+        const nH = pxToMm(header.naturalHeight);
+        const maxHeaderWidth = 80;
+        const scale = Math.min(1, maxHeaderWidth / nW);
+        const dW = nW * scale;
+        const dH = nH * scale;
+        doc.addImage(header, 'JPEG', left, y, dW, dH);
+        
+        // Company address on the right side of header
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        doc.setTextColor(...textBlack);
+        const addressX = left + dW + 10;
+        doc.text('Building No-53-Zone-55-Street-185-Al -AZIZIYA', addressX, y + 5);
+        doc.text('Tel No.+974-30881893 / 33355159', addressX, y + 10);
+        doc.text('E-mail ID finance@nsltransportservice.com', addressX, y + 15);
+        
+        y += dH + 5;
+      } catch (e) {
+        console.log('Header image not loaded, using text header');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(14);
+        doc.text('NEW SUPERLINE TRANSPORTATION AND SERVICE', left, y + 10);
+        y += 20;
+      }
+
+      // Row 1: Date, Voucher No fields (right side)
+      const fieldStartX = 95;
+      const labelW = 35;
+      const valueW = 60;
+      const rowH = 6; // Reduced from 7 to fit more content
+      
+      // Date row
+      drawCell(fieldStartX, y, labelW, rowH, 'Date:', { bold: true });
+      drawCell(fieldStartX + labelW, y, valueW, rowH, voucher.date || '');
+      y += rowH;
+      
+      // Voucher No row with Payable To
+      drawCell(left, y, 25, rowH, 'Payable To', { bold: true });
+      drawCell(left + 25, y, 60, rowH, voucher.payableTo || '');
+      drawCell(fieldStartX, y, labelW, rowH, 'Voucher No.', { bold: true });
+      drawCell(fieldStartX + labelW, y, valueW, rowH, voucher.voucherNo || '', { bold: true });
+      y += rowH;
+      
+      // ID # and Payment Mode row
+      drawCell(left, y, 25, rowH, 'ID #', { bold: true });
+      drawCell(left + 25, y, 60, rowH, voucher.idNumber || '');
+      drawCell(fieldStartX, y, labelW, rowH, 'Payment Mode', { bold: true });
+      drawCell(fieldStartX + labelW, y, valueW, rowH, voucher.paymentMode || 'CASH', { bold: true });
+      y += rowH;
+      
+      // Truck Number and TIME row
+      drawCell(left, y, 45, rowH, 'Truck Number', { bold: true });
+      drawCell(left + 45, y, 40, rowH, voucher.truckNumber || '');
+      drawCell(fieldStartX, y, labelW, rowH, 'TIME', { bold: true });
+      drawCell(fieldStartX + labelW, y, valueW, rowH, voucher.time || '');
+      y += rowH;
+      
+      // INV NUMBER and CONT row
+      drawCell(left, y, 45, rowH, 'INV NUMBER', { bold: true });
+      drawCell(left + 45, y, 40, rowH, voucher.invNumber || '');
+      drawCell(fieldStartX, y, labelW, rowH, 'CONT:', { bold: true });
+      drawCell(fieldStartX + labelW, y, valueW, rowH, voucher.container || '');
+      y += rowH;
+      
+      // CUSTOMER NAME row - spans full width of left section, origin/dest on right
+      const customerName = voucher.customerName || '';
+      const customerLabelWidth = 45;
+      const customerValueWidth = fieldStartX - left - customerLabelWidth; // Width up to right section
+      const customerCellPadding = 2;
+      const customerMaxWidth = customerValueWidth - (customerCellPadding * 2);
+      
+      // Calculate how many lines the customer name needs
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      const splitCustomerName = doc.splitTextToSize(customerName, customerMaxWidth);
+      const customerLines = splitCustomerName.length;
+      const customerRowHeight = Math.max(rowH, customerLines * 4 + 4); // 4mm per line + padding
+      
+      // Draw customer name label
+      drawCell(left, y, customerLabelWidth, customerRowHeight, 'CUSTOMER NAME', { bold: true });
+      
+      // Draw customer name value cell with wrapped text
+      doc.setDrawColor(...borderColor);
+      doc.rect(left + customerLabelWidth, y, customerValueWidth, customerRowHeight, 'S');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(...textBlack);
+      doc.text(splitCustomerName, left + customerLabelWidth + customerCellPadding, y + 5);
+      
+      // Origin and Destination on the right section (same row)
+      const originDestRowHeight = customerRowHeight;
+      drawCell(fieldStartX, y, 25, originDestRowHeight, 'Origin:', { bold: true });
+      drawCell(fieldStartX + 25, y, 35, originDestRowHeight, voucher.originLocation || 'DOHA');
+      drawCell(fieldStartX + 60, y, 20, originDestRowHeight, 'Dest:', { bold: true });
+      drawCell(fieldStartX + 80, y, 15, originDestRowHeight, voucher.destinationLocation || '');
+      y += customerRowHeight + 3;
+
+      // Cash Voucher Title
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(14);
+      doc.setTextColor(...textBlack);
+      doc.text('Cash Voucher', pageWidth / 2, y + 4, { align: 'center' });
+      y += 10;
+
+      // Items Table Header
+      const colWidths = [12, 35, 28, 22, 18, 18, 18, 18, 21];
+      const headers = ['SN', 'Description', 'Customer Inv#', 'VH-Rent', 'Border', 'Border', 'Border', 'Border', 'Amount'];
+      let x = left;
+      
+      headers.forEach((header, i) => {
+        drawCell(x, y, colWidths[i], rowH, header, { bold: true, fontSize: 8, align: 'center' });
+        x += colWidths[i];
+      });
+      y += rowH;
+
+      // Items Table Body - Always show 11 rows like the Excel template
+      const items = voucher.items || [];
+      for (let row = 0; row < 11; row++) {
+        x = left;
+        const item = items[row] || {};
+        const rowData = [
+          String(row + 1),
+          item.description || '',
+          item.customerInv || '',
+          item.vhRent || '',
+          item.border1 || '',
+          item.border2 || '',
+          item.border3 || '',
+          item.border4 || '',
+          item.amount || '0'
+        ];
+        rowData.forEach((val, i) => {
+          drawCell(x, y, colWidths[i], rowH, val, { fontSize: 8, align: i === 0 || i === 8 ? 'center' : 'left' });
+          x += colWidths[i];
+        });
+        y += rowH;
+      }
+
+      // Total Row
+      x = left;
+      const totalWidth = colWidths.slice(0, -1).reduce((a, b) => a + b, 0);
+      drawCell(x, y, totalWidth, rowH, 'Total', { bold: true, align: 'center' });
+      drawCell(x + totalWidth, y, colWidths[8], rowH, voucher.totalAmount || '0', { bold: true, align: 'center' });
+      y += rowH + 3;
+
+      // Bottom Section - Two columns
+      const leftColWidth = 85;
+      const rightColWidth = 105;
+      const bottomY = y;
+
+      // Left Column - "Total" label (light yellow background)
+      drawCell(left, bottomY, leftColWidth, 28, '', { fill: lightYellow });
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.setTextColor(...textBlack);
+      doc.text('Total', left + leftColWidth / 2, bottomY + 14, { align: 'center' });
+
+      // Right Column - Total Amount, Paid In Advance, Balance
+      const rightX = left + leftColWidth;
+      const summaryLabelW = 45;
+      const summaryValueW = 60;
+      
+      // Total Amount row (gold background)
+      drawCell(rightX, bottomY, summaryLabelW, 9, 'Total Amount', { fill: goldColor, bold: true, textColor: [255, 255, 255] });
+      drawCell(rightX + summaryLabelW, bottomY, summaryValueW, 9, voucher.totalAmount || '0', { fill: goldColor, bold: true, textColor: [255, 255, 255], align: 'right' });
+      
+      // Paid In Advance row
+      drawCell(rightX, bottomY + 9, summaryLabelW, 9, 'Paid In Advance', { bold: true });
+      drawCell(rightX + summaryLabelW, bottomY + 9, summaryValueW, 9, voucher.paidInAdvance || '', { align: 'right' });
+      
+      // Balance row
+      drawCell(rightX, bottomY + 18, summaryLabelW, 10, 'Balance', { bold: true });
+      drawCell(rightX + summaryLabelW, bottomY + 18, summaryValueW, 10, voucher.balance || '0', { align: 'right' });
+
+      y = bottomY + 32;
+
+      // Terms & Conditions Section (light yellow background)
+      drawCell(left, y, leftColWidth, 35, '', { fill: lightYellow });
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.text('Terms & Conditions', left + 3, y + 6);
+      if (voucher.termsAndConditions) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        const terms = doc.splitTextToSize(voucher.termsAndConditions, leftColWidth - 6);
+        doc.text(terms, left + 3, y + 13);
+      }
+
+      // Right side empty box
+      drawCell(left + leftColWidth, y, rightColWidth, 35, '');
+
+      y += 40;
+
+      // Signature Section
+      // Left: NSL Accounts
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.text('NSL Accounts', left + leftColWidth / 2, y + 5, { align: 'center' });
+      
+      // Right: Cash Received By
+      doc.text('Cash  Received By', left + leftColWidth + rightColWidth / 2, y + 5, { align: 'center' });
+      
+      y += 8;
+      
+      // Yellow signature boxes
+      doc.setFillColor(...lightYellow);
+      doc.rect(left, y, leftColWidth, 12, 'F');
+      doc.setDrawColor(...borderColor);
+      doc.rect(left, y, leftColWidth, 12, 'S');
+      
+      doc.setFillColor(...lightYellow);
+      doc.rect(left + leftColWidth, y, rightColWidth, 12, 'F');
+      doc.rect(left + leftColWidth, y, rightColWidth, 12, 'S');
+
+      // Save PDF
+      doc.save(`Voucher-${voucher.voucherNo || 'Draft'}.pdf`);
+      setSnackbar({ open: true, message: 'PDF exported successfully', severity: 'success' });
+    } catch (error) {
+      console.error('Error generating voucher PDF:', error);
+      setSnackbar({ open: true, message: 'Failed to export PDF', severity: 'error' });
+    }
   };
 
   const handleReceiptMenuOpen = (event: React.MouseEvent<HTMLElement>, type: 'order' | 'standalone', data: Order | StandaloneInvoice) => {
@@ -2363,6 +2989,34 @@ We would be waiting for your valuable response upon this.`,
         // Delete standalone invoice
         const invoice = selectedReceipt.data as StandaloneInvoice;
         if (invoice.id) {
+          // Delete file from Firebase Storage if it exists
+          if (invoice.receiptUrl) {
+            try {
+              const urlParts = invoice.receiptUrl.split('/o/');
+              if (urlParts.length > 1) {
+                const filePath = decodeURIComponent(urlParts[1].split('?')[0]);
+                const fileRef = ref(storage, filePath);
+                await deleteObject(fileRef);
+                console.log('[Delete Receipt] File deleted from Storage:', filePath);
+              }
+            } catch (storageError) {
+              console.error('[Delete Receipt] Error deleting file from Storage:', storageError);
+              // Continue with deletion even if file deletion fails
+            }
+          }
+          
+          // Delete receipt data from receipts collection if it exists
+          const receiptDataId = (invoice as any).receiptDataId;
+          if (receiptDataId) {
+            try {
+              await deleteDoc(doc(db, 'receipts', receiptDataId));
+              console.log('[Delete Receipt] Receipt data deleted from receipts collection:', receiptDataId);
+            } catch (receiptError) {
+              console.error('[Delete Receipt] Error deleting from receipts collection:', receiptError);
+            }
+          }
+          
+          // Delete the standalone invoice document
           await deleteDoc(doc(db, 'standaloneInvoices', invoice.id));
           setStandaloneInvoices(prev => prev.filter(inv => inv.id !== invoice.id));
           console.log('[Delete Receipt] Standalone invoice deleted');
@@ -2371,9 +3025,37 @@ We would be waiting for your valuable response upon this.`,
         // Delete receipt from order
         const order = selectedReceipt.data as Order;
         if (order.id) {
-          await updateDoc(doc(db, 'orders', order.id), { receiptUrl: null });
+          // Delete file from Firebase Storage if it exists
+          if (order.receiptUrl) {
+            try {
+              const urlParts = order.receiptUrl.split('/o/');
+              if (urlParts.length > 1) {
+                const filePath = decodeURIComponent(urlParts[1].split('?')[0]);
+                const fileRef = ref(storage, filePath);
+                await deleteObject(fileRef);
+                console.log('[Delete Receipt] File deleted from Storage:', filePath);
+              }
+            } catch (storageError) {
+              console.error('[Delete Receipt] Error deleting file from Storage:', storageError);
+              // Continue with deletion even if file deletion fails
+            }
+          }
+          
+          // Delete receipt data from receipts collection if it exists
+          const receiptDataId = (order as any).receiptDataId;
+          if (receiptDataId) {
+            try {
+              await deleteDoc(doc(db, 'receipts', receiptDataId));
+              console.log('[Delete Receipt] Receipt data deleted from receipts collection:', receiptDataId);
+            } catch (receiptError) {
+              console.error('[Delete Receipt] Error deleting from receipts collection:', receiptError);
+            }
+          }
+          
+          // Update order to remove receipt reference
+          await updateDoc(doc(db, 'orders', order.id), { receiptUrl: null, receiptDataId: null });
           setOrders(prev => prev.map(o => 
-            o.id === order.id ? { ...o, receiptUrl: undefined } : o
+            o.id === order.id ? { ...o, receiptUrl: undefined, receiptDataId: undefined } : o
           ));
           console.log('[Delete Receipt] Receipt removed from order');
         }
@@ -2446,6 +3128,21 @@ We would be waiting for your valuable response upon this.`,
     }
 
     try {
+      // Delete quotation PDF from Firebase Storage if it exists
+      // Quotation files are stored as: quotations/quotation_<quotationNo>_<timestamp>.pdf
+      try {
+        // Try to delete any associated quotation file
+        const quotationFileName = `quotations/quotation_${selectedQuotation.quotationNo}.pdf`;
+        const fileRef = ref(storage, quotationFileName);
+        await deleteObject(fileRef);
+        console.log('[Delete Quotation] File deleted from Storage:', quotationFileName);
+      } catch (storageError: any) {
+        // File might not exist or have different naming, continue with deletion
+        if (storageError.code !== 'storage/object-not-found') {
+          console.error('[Delete Quotation] Error deleting file from Storage:', storageError);
+        }
+      }
+
       await deleteDoc(doc(db, 'quotations', selectedQuotation.id));
       setQuotations(quotations.filter(q => q.id !== selectedQuotation.id));
       setSnackbar({
@@ -3422,9 +4119,17 @@ We would be waiting for your valuable response upon this.`,
         
         // Rows
         doc.setFont('helvetica', 'normal');
+        const rowStartY = yPos; // Track start position for border calculation
+        let totalRowsHeight = 0;
         selectedQuotation.descriptions.forEach((desc) => {
+          // Split description text to fit within column width (48mm to account for 2mm padding)
+          const descLines = doc.splitTextToSize(desc.description || '', colWidths[0] - 4);
+          const lineHeight = 3.5; // Height per line of text
+          const rowHeight = Math.max(cellHeight, descLines.length * lineHeight + 2); // Minimum cellHeight or calculated height
+          
           xPos = startX;
-          doc.text(desc.description || '', xPos + 2, yPos + 4);
+          // Draw description with multi-line support
+          doc.text(descLines, xPos + 2, yPos + 4);
           xPos += colWidths[0];
           doc.text(desc.truckType || '', xPos + 2, yPos + 4);
           xPos += colWidths[1];
@@ -3433,12 +4138,13 @@ We would be waiting for your valuable response upon this.`,
           doc.text(desc.qty || '', xPos + 2, yPos + 4);
           xPos += colWidths[3];
           doc.text(desc.netTotal || '', xPos + 2, yPos + 4);
-          yPos += cellHeight;
+          yPos += rowHeight;
+          totalRowsHeight += rowHeight;
         });
         
         // Draw borders
         doc.setDrawColor(209, 213, 219);
-        doc.rect(startX, yPos - (selectedQuotation.descriptions.length + 1) * cellHeight, colWidths[0] + colWidths[1] + colWidths[2] + colWidths[3] + colWidths[4], (selectedQuotation.descriptions.length + 1) * cellHeight);
+        doc.rect(startX, rowStartY - cellHeight, colWidths[0] + colWidths[1] + colWidths[2] + colWidths[3] + colWidths[4], cellHeight + totalRowsHeight);
         yPos += 3;
       }
       
@@ -3641,7 +4347,7 @@ We would be waiting for your valuable response upon this.`,
             borderRadius: '8px',
           }}
         >
-          Receipt
+          Invoice
         </Button>
         <Button
           variant="contained"
@@ -3655,6 +4361,19 @@ We would be waiting for your valuable response upon this.`,
           }}
         >
           Quotation
+        </Button>
+        <Button
+          variant="contained"
+          startIcon={<Receipt />}
+          onClick={() => openVoucherModalWithNumber()}
+          sx={{
+            backgroundColor: '#8b5cf6',
+            '&:hover': { backgroundColor: '#7c3aed' },
+            textTransform: 'none',
+            borderRadius: '8px',
+          }}
+        >
+          Vouchers
         </Button>
       </Box>
 
@@ -3682,14 +4401,15 @@ We would be waiting for your valuable response upon this.`,
           <Tab label="Completed" />
           <Tab label="On Process" />
           <Tab label="Outstanding" />
-          <Tab label="Receipt" />
+          <Tab label="Invoice" />
           <Tab label="Quotation" />
           <Tab label="Track Fleet" />
+          <Tab label="Vouchers" />
         </Tabs>
       </Box>
 
       {/* Stats Cards */}
-      {activeTab !== 3 && activeTab !== 4 && activeTab !== 5 && activeTab !== 6 && (
+      {activeTab !== 3 && activeTab !== 4 && activeTab !== 5 && activeTab !== 6 && activeTab !== 7 && (
         <Grid container spacing={3} sx={{ mb: 3 }}>
           <Grid item xs={12} sm={6} md={3}>
             <Card sx={{ borderRadius: '12px', boxShadow: '0 1px 3px rgba(0,0,0,0.08)' }}>
@@ -3803,7 +4523,7 @@ We would be waiting for your valuable response upon this.`,
       )}
 
       {/* Orders Table */}
-      {activeTab !== 3 && activeTab !== 4 && activeTab !== 5 && activeTab !== 6 && (
+      {activeTab !== 3 && activeTab !== 4 && activeTab !== 5 && activeTab !== 6 && activeTab !== 7 && (
       <Card sx={{ borderRadius: '12px', boxShadow: '0 1px 3px rgba(0,0,0,0.08)' }}>
         <CardContent sx={{ p: 3 }}>
           {loading ? (
@@ -4377,6 +5097,82 @@ We would be waiting for your valuable response upon this.`,
                     No completed orders yet
                   </Typography>
                 </Box>
+              )}
+            </CardContent>
+          </Card>
+        </Box>
+      )}
+
+      {/* Vouchers Tab Content */}
+      {activeTab === 7 && (
+        <Box>
+          <Card sx={{ borderRadius: '16px', boxShadow: '0 4px 20px rgba(0,0,0,0.08)' }}>
+            <CardContent sx={{ p: 3 }}>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
+                <Typography variant="h6" sx={{ fontWeight: 700, color: '#1e293b' }}>
+                  Expense Vouchers
+                </Typography>
+              </Box>
+              {vouchers.length === 0 ? (
+                <Typography variant="body1" color="text.secondary" sx={{ textAlign: 'center', py: 4 }}>
+                  No vouchers found. Click "Vouchers" button to create one.
+                </Typography>
+              ) : (
+                <TableContainer>
+                  <Table>
+                    <TableHead>
+                      <TableRow sx={{ backgroundColor: '#f8fafc' }}>
+                        <TableCell sx={{ fontWeight: 600 }}>Voucher No.</TableCell>
+                        <TableCell sx={{ fontWeight: 600 }}>Date</TableCell>
+                        <TableCell sx={{ fontWeight: 600 }}>Payable To</TableCell>
+                        <TableCell sx={{ fontWeight: 600 }}>Customer</TableCell>
+                        <TableCell sx={{ fontWeight: 600 }}>Origin</TableCell>
+                        <TableCell sx={{ fontWeight: 600 }}>Destination</TableCell>
+                        <TableCell sx={{ fontWeight: 600 }}>Payment Mode</TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 600 }}>Total Amount</TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 600 }}>Balance</TableCell>
+                        <TableCell sx={{ fontWeight: 600 }}></TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {vouchers.map((voucher) => (
+                        <TableRow key={voucher.id} sx={{ '&:hover': { backgroundColor: '#f0f9ff' } }}>
+                          <TableCell sx={{ fontWeight: 600, color: '#3f51b5' }}>{voucher.voucherNo}</TableCell>
+                          <TableCell>{voucher.date ? new Date(voucher.date).toLocaleDateString() : '—'}</TableCell>
+                          <TableCell>{voucher.payableTo || '—'}</TableCell>
+                          <TableCell>{voucher.customerName || '—'}</TableCell>
+                          <TableCell>{voucher.originLocation || '—'}</TableCell>
+                          <TableCell>{voucher.destinationLocation || '—'}</TableCell>
+                          <TableCell>
+                            <Chip 
+                              label={voucher.paymentMode || 'CASH'} 
+                              size="small" 
+                              sx={{ 
+                                backgroundColor: voucher.paymentMode === 'CASH' ? '#d1fae5' : '#dbeafe',
+                                color: voucher.paymentMode === 'CASH' ? '#065f46' : '#1e40af',
+                                fontWeight: 500
+                              }} 
+                            />
+                          </TableCell>
+                          <TableCell align="right" sx={{ fontWeight: 600 }}>
+                            QAR {parseFloat(voucher.totalAmount || 0).toLocaleString()}
+                          </TableCell>
+                          <TableCell align="right" sx={{ fontWeight: 600, color: parseFloat(voucher.balance || 0) > 0 ? '#dc2626' : '#059669' }}>
+                            QAR {parseFloat(voucher.balance || 0).toLocaleString()}
+                          </TableCell>
+                          <TableCell>
+                            <IconButton
+                              size="small"
+                              onClick={(e) => handleVoucherMenuOpen(e, voucher)}
+                            >
+                              <MoreVert fontSize="small" />
+                            </IconButton>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
               )}
             </CardContent>
           </Card>
@@ -5981,6 +6777,39 @@ We would be waiting for your valuable response upon this.`,
         </MenuItem>
       </Menu>
 
+      {/* Voucher Dropdown Menu */}
+      <Menu
+        anchorEl={voucherAnchorEl}
+        open={Boolean(voucherAnchorEl)}
+        onClose={handleVoucherMenuClose}
+        PaperProps={{
+          sx: {
+            borderRadius: '8px',
+            boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+            minWidth: 160,
+          },
+        }}
+      >
+        <MenuItem onClick={handleViewVoucher} sx={{ py: 1.5 }}>
+          <ListItemIcon>
+            <Visibility fontSize="small" sx={{ color: '#3f51b5' }} />
+          </ListItemIcon>
+          <ListItemText>View</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={handleEditVoucher} sx={{ py: 1.5 }}>
+          <ListItemIcon>
+            <Edit fontSize="small" sx={{ color: '#2196f3' }} />
+          </ListItemIcon>
+          <ListItemText>Edit</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={handleDeleteVoucher} sx={{ py: 1.5 }}>
+          <ListItemIcon>
+            <Delete fontSize="small" sx={{ color: '#ef4444' }} />
+          </ListItemIcon>
+          <ListItemText>Delete</ListItemText>
+        </MenuItem>
+      </Menu>
+
       {/* Receipt Actions Menu */}
       <Menu
         anchorEl={receiptAnchorEl}
@@ -6512,7 +7341,7 @@ We would be waiting for your valuable response upon this.`,
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
                         <PictureAsPdf sx={{ fontSize: 18, color: '#3f51b5' }} />
                         <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#374151', fontSize: '0.9rem' }}>
-                          Receipt
+                          Documents
                         </Typography>
                       </Box>
                       <Box sx={{ flex: 1, display: 'flex', alignItems: 'center' }}>
@@ -6534,7 +7363,7 @@ We would be waiting for your valuable response upon this.`,
                             },
                           }}
                         >
-                          View Receipt
+                          View Documents
                         </Button>
                       </Box>
                     </Card>
@@ -8074,6 +8903,1466 @@ We would be waiting for your valuable response upon this.`,
                 }}
               >
                 Close
+              </Button>
+            </Box>
+          </Box>
+        </DialogContent>
+      </Dialog>
+
+      {/* Voucher Modal */}
+      <Dialog
+        open={openVoucherModal}
+        onClose={() => { setOpenVoucherModal(false); resetVoucherForm(); }}
+        maxWidth="lg"
+        fullWidth
+        PaperProps={{
+          sx: {
+            borderRadius: '16px',
+            maxHeight: '95vh',
+            maxWidth: '1000px',
+          },
+        }}
+      >
+        <DialogContent sx={{ p: 0 }}>
+          <Box sx={{ position: 'relative' }}>
+            {/* Header */}
+            <Box
+              sx={{
+                background: 'linear-gradient(135deg, #1e293b 0%, #3f51b5 100%)',
+                p: 3,
+                color: 'white',
+                position: 'relative',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 2,
+              }}
+            >
+              <Box
+                sx={{
+                  width: 48,
+                  height: 48,
+                  borderRadius: '12px',
+                  backgroundColor: 'rgba(255, 255, 255, 0.15)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Receipt sx={{ fontSize: 28 }} />
+              </Box>
+              <Box>
+                <Typography variant="h5" sx={{ fontWeight: 700 }}>
+                  Cash Voucher
+                </Typography>
+                <Typography variant="body2" sx={{ opacity: 0.9 }}>
+                  Create a new expense voucher
+                </Typography>
+              </Box>
+              <IconButton
+                onClick={() => { setOpenVoucherModal(false); resetVoucherForm(); }}
+                sx={{ position: 'absolute', right: 16, top: 16, color: 'white' }}
+              >
+                <Close />
+              </IconButton>
+            </Box>
+
+            {/* Content */}
+            <Box sx={{ p: 4, maxHeight: 'calc(95vh - 200px)', overflowY: 'auto' }}>
+              {/* Row 1: Date, Voucher No, Payment Mode, Time */}
+              <Grid container spacing={3} sx={{ mb: 3 }}>
+                <Grid item xs={12} sm={3}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <CalendarToday sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>Date</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    type="date"
+                    value={voucherFormData.date}
+                    onChange={(e) => handleVoucherInputChange('date', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Grid>
+                <Grid item xs={12} sm={3}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Tag sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>Voucher No.</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter voucher number"
+                    value={voucherFormData.voucherNo}
+                    onChange={(e) => handleVoucherInputChange('voucherNo', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Grid>
+                <Grid item xs={12} sm={3}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <AttachMoney sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>Payment Mode</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    select
+                    value={voucherFormData.paymentMode}
+                    onChange={(e) => handleVoucherInputChange('paymentMode', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  >
+                    <MenuItem value="CASH">CASH</MenuItem>
+                    <MenuItem value="BANK TRANSFER">BANK TRANSFER</MenuItem>
+                    <MenuItem value="CHEQUE">CHEQUE</MenuItem>
+                  </TextField>
+                </Grid>
+                <Grid item xs={12} sm={3}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <CalendarToday sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>Time</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter time"
+                    value={voucherFormData.time}
+                    onChange={(e) => handleVoucherInputChange('time', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Grid>
+              </Grid>
+
+              {/* Row 2: Payable To, ID # */}
+              <Grid container spacing={3} sx={{ mb: 3 }}>
+                <Grid item xs={12} sm={6}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Person sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>Payable To *</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter recipient name"
+                    value={voucherFormData.payableTo}
+                    onChange={(e) => handleVoucherInputChange('payableTo', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Grid>
+                <Grid item xs={12} sm={6}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Tag sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>ID #</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter ID number"
+                    value={voucherFormData.idNumber}
+                    onChange={(e) => handleVoucherInputChange('idNumber', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Grid>
+              </Grid>
+
+              {/* Row 3: Truck Number, INV Number, Container */}
+              <Grid container spacing={3} sx={{ mb: 3 }}>
+                <Grid item xs={12} sm={4}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <LocalShipping sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>Truck Number</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter truck number"
+                    value={voucherFormData.truckNumber}
+                    onChange={(e) => handleVoucherInputChange('truckNumber', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Grid>
+                <Grid item xs={12} sm={4}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Receipt sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>INV Number</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter invoice number"
+                    value={voucherFormData.invNumber}
+                    onChange={(e) => handleVoucherInputChange('invNumber', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Grid>
+                <Grid item xs={12} sm={4}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <LocalShipping sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>Container</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter container number"
+                    value={voucherFormData.container}
+                    onChange={(e) => handleVoucherInputChange('container', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Grid>
+              </Grid>
+
+              {/* Row 4: Customer Name, Origin, Destination */}
+              <Grid container spacing={3} sx={{ mb: 3 }}>
+                <Grid item xs={12} sm={4}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Person sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>Customer Name</Typography>
+                  </Box>
+                  <Autocomplete
+                    freeSolo
+                    options={customers.map(c => c.company || c.name)}
+                    value={voucherFormData.customerName}
+                    onInputChange={(_, value) => handleVoucherInputChange('customerName', value)}
+                    renderInput={(params) => (
+                      <TextField {...params} placeholder="Select or enter customer" sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }} />
+                    )}
+                  />
+                </Grid>
+                <Grid item xs={12} sm={4}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <LocationOn sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>Origin Location</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="e.g., DOHA"
+                    value={voucherFormData.originLocation}
+                    onChange={(e) => handleVoucherInputChange('originLocation', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Grid>
+                <Grid item xs={12} sm={4}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <LocationOn sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>Destination</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="e.g., BAHRAIN"
+                    value={voucherFormData.destinationLocation}
+                    onChange={(e) => handleVoucherInputChange('destinationLocation', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Grid>
+              </Grid>
+
+              <Divider sx={{ my: 3 }} />
+
+              {/* Items Table */}
+              <Box sx={{ mb: 3 }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 600, color: '#1e293b' }}>
+                    Voucher Items
+                  </Typography>
+                  <Button
+                    variant="text"
+                    size="small"
+                    startIcon={<Add />}
+                    onClick={addVoucherItem}
+                    sx={{
+                      textTransform: 'none',
+                      fontSize: '0.75rem',
+                      color: '#3f51b5',
+                      '&:hover': { backgroundColor: '#e8eaf6' },
+                    }}
+                  >
+                    Add Row
+                  </Button>
+                </Box>
+                <TableContainer sx={{ border: '1px solid #d1d5db', borderRadius: '2px' }}>
+                  <Table size="small" sx={{ '& .MuiTableCell-root': { border: '1px solid #d1d5db', padding: '2px 4px' } }}>
+                    <TableHead>
+                      <TableRow sx={{ backgroundColor: '#f3f4f6' }}>
+                        <TableCell sx={{ fontWeight: 600, fontSize: '0.7rem', width: 30, textAlign: 'center' }}>SN</TableCell>
+                        <TableCell sx={{ fontWeight: 600, fontSize: '0.7rem', minWidth: 100 }}>Description</TableCell>
+                        <TableCell sx={{ fontWeight: 600, fontSize: '0.7rem', width: 70 }}>Cust Inv#</TableCell>
+                        <TableCell sx={{ fontWeight: 600, fontSize: '0.7rem', width: 60, textAlign: 'center' }}>VH-Rent</TableCell>
+                        <TableCell sx={{ fontWeight: 600, fontSize: '0.7rem', width: 55, textAlign: 'center' }}>Border 1</TableCell>
+                        <TableCell sx={{ fontWeight: 600, fontSize: '0.7rem', width: 55, textAlign: 'center' }}>Border 2</TableCell>
+                        <TableCell sx={{ fontWeight: 600, fontSize: '0.7rem', width: 55, textAlign: 'center' }}>Border 3</TableCell>
+                        <TableCell sx={{ fontWeight: 600, fontSize: '0.7rem', width: 55, textAlign: 'center' }}>Border 4</TableCell>
+                        <TableCell sx={{ fontWeight: 600, fontSize: '0.7rem', width: 65, textAlign: 'center' }}>Amount</TableCell>
+                        <TableCell sx={{ fontWeight: 600, width: 30 }}></TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {voucherFormData.items.map((item, index) => (
+                        <TableRow key={index} sx={{ '&:hover': { backgroundColor: '#f9fafb' } }}>
+                          <TableCell sx={{ textAlign: 'center', fontSize: '0.75rem', backgroundColor: '#f9fafb' }}>{item.sn}</TableCell>
+                          <TableCell sx={{ p: 0 }}>
+                            <input
+                              type="text"
+                              placeholder=""
+                              value={item.description}
+                              onChange={(e) => handleVoucherItemChange(index, 'description', e.target.value)}
+                              style={{ width: '100%', border: 'none', outline: 'none', padding: '4px 6px', fontSize: '0.75rem', backgroundColor: 'transparent' }}
+                            />
+                          </TableCell>
+                          <TableCell sx={{ p: 0 }}>
+                            <input
+                              type="text"
+                              placeholder=""
+                              value={item.customerInv}
+                              onChange={(e) => handleVoucherItemChange(index, 'customerInv', e.target.value)}
+                              style={{ width: '100%', border: 'none', outline: 'none', padding: '4px 6px', fontSize: '0.75rem', backgroundColor: 'transparent' }}
+                            />
+                          </TableCell>
+                          <TableCell sx={{ p: 0 }}>
+                            <input
+                              type="number"
+                              placeholder="0"
+                              value={item.vhRent}
+                              onChange={(e) => handleVoucherItemChange(index, 'vhRent', e.target.value)}
+                              style={{ width: '100%', border: 'none', outline: 'none', padding: '4px 6px', fontSize: '0.75rem', textAlign: 'right', backgroundColor: 'transparent' }}
+                            />
+                          </TableCell>
+                          <TableCell sx={{ p: 0 }}>
+                            <input
+                              type="number"
+                              placeholder="0"
+                              value={item.border1}
+                              onChange={(e) => handleVoucherItemChange(index, 'border1', e.target.value)}
+                              style={{ width: '100%', border: 'none', outline: 'none', padding: '4px 6px', fontSize: '0.75rem', textAlign: 'right', backgroundColor: 'transparent' }}
+                            />
+                          </TableCell>
+                          <TableCell sx={{ p: 0 }}>
+                            <input
+                              type="number"
+                              placeholder="0"
+                              value={item.border2}
+                              onChange={(e) => handleVoucherItemChange(index, 'border2', e.target.value)}
+                              style={{ width: '100%', border: 'none', outline: 'none', padding: '4px 6px', fontSize: '0.75rem', textAlign: 'right', backgroundColor: 'transparent' }}
+                            />
+                          </TableCell>
+                          <TableCell sx={{ p: 0 }}>
+                            <input
+                              type="number"
+                              placeholder="0"
+                              value={item.border3}
+                              onChange={(e) => handleVoucherItemChange(index, 'border3', e.target.value)}
+                              style={{ width: '100%', border: 'none', outline: 'none', padding: '4px 6px', fontSize: '0.75rem', textAlign: 'right', backgroundColor: 'transparent' }}
+                            />
+                          </TableCell>
+                          <TableCell sx={{ p: 0 }}>
+                            <input
+                              type="number"
+                              placeholder="0"
+                              value={item.border4}
+                              onChange={(e) => handleVoucherItemChange(index, 'border4', e.target.value)}
+                              style={{ width: '100%', border: 'none', outline: 'none', padding: '4px 6px', fontSize: '0.75rem', textAlign: 'right', backgroundColor: 'transparent' }}
+                            />
+                          </TableCell>
+                          <TableCell sx={{ p: 0, backgroundColor: '#fefce8' }}>
+                            <input
+                              type="number"
+                              placeholder="0"
+                              value={item.amount || ''}
+                              onChange={(e) => handleVoucherItemChange(index, 'amount', e.target.value)}
+                              style={{ width: '100%', border: 'none', outline: 'none', padding: '4px 6px', fontSize: '0.75rem', textAlign: 'right', backgroundColor: 'transparent', fontWeight: 600 }}
+                            />
+                          </TableCell>
+                          <TableCell sx={{ p: 0, textAlign: 'center' }}>
+                            <IconButton
+                              size="small"
+                              onClick={() => removeVoucherItem(index)}
+                              disabled={voucherFormData.items.length === 1}
+                              sx={{ color: '#ef4444', padding: '2px', '&:hover': { backgroundColor: '#fee2e2' } }}
+                            >
+                              <Delete sx={{ fontSize: 14 }} />
+                            </IconButton>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              </Box>
+
+              <Divider sx={{ my: 3 }} />
+
+              {/* Totals Section */}
+              <Grid container spacing={3} sx={{ mb: 3 }}>
+                <Grid item xs={12} sm={4}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <AttachMoney sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>Total Amount</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    type="number"
+                    placeholder="0"
+                    value={voucherFormData.totalAmount || ''}
+                    onChange={(e) => handleVoucherInputChange('totalAmount', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Grid>
+                <Grid item xs={12} sm={4}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <AttachMoney sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>Paid In Advance</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    type="number"
+                    placeholder="0"
+                    value={voucherFormData.paidInAdvance}
+                    onChange={(e) => handleVoucherInputChange('paidInAdvance', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Grid>
+                <Grid item xs={12} sm={4}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <AttachMoney sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>Balance</Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    type="number"
+                    placeholder="0"
+                    value={voucherFormData.balance || ''}
+                    onChange={(e) => handleVoucherInputChange('balance', e.target.value)}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Grid>
+              </Grid>
+
+              {/* Terms & Conditions */}
+              <Box sx={{ mb: 2 }}>
+                <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151', mb: 1 }}>Terms & Conditions</Typography>
+                <TextField
+                  fullWidth
+                  multiline
+                  rows={3}
+                  placeholder="Enter terms and conditions"
+                  value={voucherFormData.termsAndConditions}
+                  onChange={(e) => handleVoucherInputChange('termsAndConditions', e.target.value)}
+                  sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                />
+              </Box>
+            </Box>
+
+            {/* Footer */}
+            <Box sx={{ display: 'flex', gap: 2, justifyContent: 'flex-end', p: 3, borderTop: '1px solid #e5e7eb', backgroundColor: '#f9fafb' }}>
+              <Button
+                variant="outlined"
+                onClick={() => { setOpenVoucherModal(false); resetVoucherForm(); }}
+                sx={{
+                  textTransform: 'none',
+                  borderRadius: '8px',
+                  px: 3,
+                  color: '#6b7280',
+                  borderColor: '#d1d5db',
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="contained"
+                onClick={handleSaveVoucher}
+                disabled={saving}
+                startIcon={saving ? <CircularProgress size={20} color="inherit" /> : null}
+                sx={{
+                  textTransform: 'none',
+                  borderRadius: '8px',
+                  px: 4,
+                  background: 'linear-gradient(135deg, #1e293b 0%, #3f51b5 100%)',
+                  '&:hover': {
+                    background: 'linear-gradient(135deg, #0f172a 0%, #303f9f 100%)',
+                  },
+                }}
+              >
+                {saving ? 'Saving...' : 'Save Voucher'}
+              </Button>
+            </Box>
+          </Box>
+        </DialogContent>
+      </Dialog>
+
+      {/* View Voucher Modal */}
+      <Dialog
+        open={openViewVoucherModal}
+        onClose={() => setOpenViewVoucherModal(false)}
+        maxWidth="md"
+        fullWidth
+        PaperProps={{
+          sx: {
+            borderRadius: '16px',
+            maxWidth: '800px',
+            maxHeight: '90vh',
+          },
+        }}
+      >
+        <DialogContent sx={{ p: 0, overflow: 'hidden' }}>
+          {/* Modal Header */}
+          <Box
+            sx={{
+              background: 'linear-gradient(135deg, #1e293b 0%, #3f51b5 100%)',
+              p: 3,
+              color: 'white',
+              position: 'relative',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 2,
+            }}
+          >
+            <Box
+              sx={{
+                width: 48,
+                height: 48,
+                borderRadius: '12px',
+                backgroundColor: 'rgba(255, 255, 255, 0.15)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Receipt sx={{ fontSize: 28 }} />
+            </Box>
+            <Box>
+              <Typography variant="h5" sx={{ fontWeight: 700 }}>
+                Voucher Details
+              </Typography>
+              <Typography variant="body2" sx={{ opacity: 0.9 }}>
+                Complete voucher information
+              </Typography>
+            </Box>
+            <IconButton
+              onClick={() => setOpenViewVoucherModal(false)}
+              sx={{
+                position: 'absolute',
+                right: 16,
+                top: 16,
+                color: 'white',
+              }}
+            >
+              <Close />
+            </IconButton>
+          </Box>
+
+          {/* Modal Body */}
+          {selectedVoucher && (
+            <Box sx={{ p: 4, backgroundColor: '#f9fafb', overflowY: 'auto', maxHeight: 'calc(90vh - 100px)' }}>
+              <Grid container spacing={2.5}>
+                {/* Voucher Information Card */}
+                <Grid item xs={12} md={6}>
+                  <Card sx={{ 
+                    backgroundColor: '#fef2f2', 
+                    border: '1px solid #fecaca', 
+                    borderRadius: '12px', 
+                    p: 2.5,
+                    height: '100%',
+                    display: 'flex',
+                    flexDirection: 'column'
+                  }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
+                      <Tag sx={{ fontSize: 18, color: '#3f51b5' }} />
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#374151', fontSize: '0.9rem' }}>
+                        Voucher Information
+                      </Typography>
+                    </Box>
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, flex: 1 }}>
+                      <Box>
+                        <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                          Voucher No.
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 700, color: '#3f51b5', fontSize: '0.95rem', mt: 0.5 }}>
+                          {selectedVoucher.voucherNo}
+                        </Typography>
+                      </Box>
+                      <Box>
+                        <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                          Date
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151', fontSize: '0.9rem', mt: 0.5 }}>
+                          {selectedVoucher.date}
+                        </Typography>
+                      </Box>
+                      <Box>
+                        <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                          Time
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151', fontSize: '0.9rem', mt: 0.5 }}>
+                          {selectedVoucher.time || '-'}
+                        </Typography>
+                      </Box>
+                    </Box>
+                  </Card>
+                </Grid>
+
+                {/* Payee Details Card */}
+                <Grid item xs={12} md={6}>
+                  <Card sx={{ 
+                    backgroundColor: '#eff6ff', 
+                    border: '1px solid #bfdbfe', 
+                    borderRadius: '12px', 
+                    p: 2.5,
+                    height: '100%',
+                    display: 'flex',
+                    flexDirection: 'column'
+                  }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
+                      <Person sx={{ fontSize: 18, color: '#3f51b5' }} />
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#374151', fontSize: '0.9rem' }}>
+                        Payee Details
+                      </Typography>
+                    </Box>
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, flex: 1 }}>
+                      <Box>
+                        <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                          Payable To
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 700, color: '#374151', fontSize: '0.95rem', mt: 0.5 }}>
+                          {selectedVoucher.payableTo}
+                        </Typography>
+                      </Box>
+                      <Box>
+                        <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                          ID Number
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151', fontSize: '0.9rem', mt: 0.5 }}>
+                          {selectedVoucher.idNumber || '-'}
+                        </Typography>
+                      </Box>
+                      <Box>
+                        <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                          Payment Mode
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600, color: '#10b981', fontSize: '0.9rem', mt: 0.5 }}>
+                          {selectedVoucher.paymentMode}
+                        </Typography>
+                      </Box>
+                    </Box>
+                  </Card>
+                </Grid>
+
+                {/* Transport Details Card */}
+                <Grid item xs={12} md={6}>
+                  <Card sx={{ 
+                    backgroundColor: '#f0fdf4', 
+                    border: '1px solid #bbf7d0', 
+                    borderRadius: '12px', 
+                    p: 2.5,
+                    height: '100%',
+                    display: 'flex',
+                    flexDirection: 'column'
+                  }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
+                      <LocalShipping sx={{ fontSize: 18, color: '#3f51b5' }} />
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#374151', fontSize: '0.9rem' }}>
+                        Transport Details
+                      </Typography>
+                    </Box>
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, flex: 1 }}>
+                      <Box>
+                        <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                          Truck Number
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 700, color: '#374151', fontSize: '0.95rem', mt: 0.5 }}>
+                          {selectedVoucher.truckNumber || '-'}
+                        </Typography>
+                      </Box>
+                      <Box>
+                        <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                          Container
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151', fontSize: '0.9rem', mt: 0.5 }}>
+                          {selectedVoucher.container || '-'}
+                        </Typography>
+                      </Box>
+                      <Box>
+                        <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                          Inv Number
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151', fontSize: '0.9rem', mt: 0.5 }}>
+                          {selectedVoucher.invNumber || '-'}
+                        </Typography>
+                      </Box>
+                    </Box>
+                  </Card>
+                </Grid>
+
+                {/* Route Details Card */}
+                <Grid item xs={12} md={6}>
+                  <Card sx={{ 
+                    backgroundColor: '#fff7ed', 
+                    border: '1px solid #fed7aa', 
+                    borderRadius: '12px', 
+                    p: 2.5,
+                    height: '100%',
+                    display: 'flex',
+                    flexDirection: 'column'
+                  }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
+                      <LocationOn sx={{ fontSize: 18, color: '#3f51b5' }} />
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#374151', fontSize: '0.9rem' }}>
+                        Route Details
+                      </Typography>
+                    </Box>
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, flex: 1 }}>
+                      <Box>
+                        <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                          Customer Name
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 700, color: '#374151', fontSize: '0.95rem', mt: 0.5 }}>
+                          {selectedVoucher.customerName || '-'}
+                        </Typography>
+                      </Box>
+                      <Box>
+                        <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                          Origin
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151', fontSize: '0.9rem', mt: 0.5 }}>
+                          {selectedVoucher.originLocation || '-'}
+                        </Typography>
+                      </Box>
+                      <Box>
+                        <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                          Destination
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151', fontSize: '0.9rem', mt: 0.5 }}>
+                          {selectedVoucher.destinationLocation || '-'}
+                        </Typography>
+                      </Box>
+                    </Box>
+                  </Card>
+                </Grid>
+
+                {/* Items Table Card */}
+                <Grid item xs={12}>
+                  <Card sx={{ 
+                    backgroundColor: '#f5f5f5', 
+                    border: '1px solid #e0e0e0', 
+                    borderRadius: '12px', 
+                    p: 2.5,
+                  }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
+                      <Receipt sx={{ fontSize: 18, color: '#3f51b5' }} />
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#374151', fontSize: '0.9rem' }}>
+                        Items
+                      </Typography>
+                    </Box>
+                    <TableContainer component={Paper} sx={{ borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                      <Table size="small">
+                        <TableHead>
+                          <TableRow sx={{ backgroundColor: '#f8fafc' }}>
+                            <TableCell sx={{ fontWeight: 600, width: 50 }}>S/N</TableCell>
+                            <TableCell sx={{ fontWeight: 600 }}>Description</TableCell>
+                            <TableCell sx={{ fontWeight: 600 }}>Customer Inv</TableCell>
+                            <TableCell sx={{ fontWeight: 600 }}>VH Rent</TableCell>
+                            <TableCell sx={{ fontWeight: 600 }}>Border 1</TableCell>
+                            <TableCell sx={{ fontWeight: 600 }}>Border 2</TableCell>
+                            <TableCell sx={{ fontWeight: 600 }}>Border 3</TableCell>
+                            <TableCell sx={{ fontWeight: 600 }}>Border 4</TableCell>
+                            <TableCell sx={{ fontWeight: 600 }}>Amount</TableCell>
+                          </TableRow>
+                        </TableHead>
+                        <TableBody>
+                          {selectedVoucher.items?.map((item: any, index: number) => (
+                            <TableRow key={index}>
+                              <TableCell>{item.sn}</TableCell>
+                              <TableCell>{item.description}</TableCell>
+                              <TableCell>{item.customerInv}</TableCell>
+                              <TableCell>{item.vhRent}</TableCell>
+                              <TableCell>{item.border1}</TableCell>
+                              <TableCell>{item.border2}</TableCell>
+                              <TableCell>{item.border3}</TableCell>
+                              <TableCell>{item.border4}</TableCell>
+                              <TableCell>{item.amount}</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </TableContainer>
+                  </Card>
+                </Grid>
+
+                {/* Payment Summary Card */}
+                <Grid item xs={12}>
+                  <Card sx={{ 
+                    backgroundColor: '#faf5ff', 
+                    border: '1px solid #e9d5ff', 
+                    borderRadius: '12px', 
+                    p: 2.5,
+                  }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
+                      <AttachMoney sx={{ fontSize: 18, color: '#3f51b5' }} />
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#374151', fontSize: '0.9rem' }}>
+                        Payment Summary
+                      </Typography>
+                    </Box>
+                    <Grid container spacing={3}>
+                      <Grid item xs={4}>
+                        <Box>
+                          <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                            Total Amount
+                          </Typography>
+                          <Typography variant="h6" sx={{ fontWeight: 700, color: '#10b981', mt: 0.5 }}>
+                            QAR {selectedVoucher.totalAmount || '0'}
+                          </Typography>
+                        </Box>
+                      </Grid>
+                      <Grid item xs={4}>
+                        <Box>
+                          <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                            Paid in Advance
+                          </Typography>
+                          <Typography variant="h6" sx={{ fontWeight: 700, color: '#3f51b5', mt: 0.5 }}>
+                            QAR {selectedVoucher.paidInAdvance || '0'}
+                          </Typography>
+                        </Box>
+                      </Grid>
+                      <Grid item xs={4}>
+                        <Box>
+                          <Typography variant="caption" sx={{ color: '#6b7280', fontWeight: 600, fontSize: '0.7rem' }}>
+                            Balance
+                          </Typography>
+                          <Typography variant="h6" sx={{ fontWeight: 700, color: '#ef4444', mt: 0.5 }}>
+                            QAR {selectedVoucher.balance || '0'}
+                          </Typography>
+                        </Box>
+                      </Grid>
+                    </Grid>
+                  </Card>
+                </Grid>
+
+                {/* Terms & Conditions Card */}
+                {selectedVoucher.termsAndConditions && (
+                  <Grid item xs={12}>
+                    <Card sx={{ 
+                      backgroundColor: '#f0f9ff', 
+                      border: '1px solid #bae6fd', 
+                      borderRadius: '12px', 
+                      p: 2.5,
+                    }}>
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
+                        <Description sx={{ fontSize: 18, color: '#3f51b5' }} />
+                        <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#374151', fontSize: '0.9rem' }}>
+                          Terms & Conditions
+                        </Typography>
+                      </Box>
+                      <Typography variant="body2" sx={{ color: '#475569' }}>
+                        {selectedVoucher.termsAndConditions}
+                      </Typography>
+                    </Card>
+                  </Grid>
+                )}
+
+                {/* Action Buttons */}
+                <Grid item xs={12}>
+                  <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 2, mt: 2 }}>
+                    <Button
+                      variant="contained"
+                      startIcon={<PictureAsPdf />}
+                      onClick={() => generateVoucherPDF(selectedVoucher)}
+                      sx={{
+                        textTransform: 'none',
+                        borderRadius: '8px',
+                        px: 3,
+                        background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                        '&:hover': {
+                          background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
+                        },
+                      }}
+                    >
+                      Export as PDF
+                    </Button>
+                    <Button
+                      variant="contained"
+                      onClick={() => setOpenViewVoucherModal(false)}
+                      sx={{
+                        textTransform: 'none',
+                        borderRadius: '8px',
+                        px: 3,
+                        background: 'linear-gradient(135deg, #1e293b 0%, #3f51b5 100%)',
+                        '&:hover': {
+                          background: 'linear-gradient(135deg, #0f172a 0%, #303f9f 100%)',
+                        },
+                      }}
+                    >
+                      Close
+                    </Button>
+                  </Box>
+                </Grid>
+              </Grid>
+            </Box>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Voucher Modal */}
+      <Dialog
+        open={openEditVoucherModal}
+        onClose={() => setOpenEditVoucherModal(false)}
+        maxWidth="md"
+        fullWidth
+        PaperProps={{
+          sx: {
+            borderRadius: '16px',
+            maxWidth: '800px',
+          },
+        }}
+      >
+        <DialogContent sx={{ p: 0 }}>
+          {/* Modal Header */}
+          <Box
+            sx={{
+              background: 'linear-gradient(135deg, #1e293b 0%, #3f51b5 100%)',
+              p: 3,
+              color: 'white',
+              position: 'relative',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 2,
+            }}
+          >
+            <Box
+              sx={{
+                width: 48,
+                height: 48,
+                borderRadius: '12px',
+                backgroundColor: 'rgba(255, 255, 255, 0.15)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Edit sx={{ fontSize: 28 }} />
+            </Box>
+            <Box>
+              <Typography variant="h5" sx={{ fontWeight: 700 }}>
+                Edit Voucher
+              </Typography>
+              <Typography variant="body2" sx={{ opacity: 0.9 }}>
+                Update voucher information
+              </Typography>
+            </Box>
+            <IconButton
+              onClick={() => setOpenEditVoucherModal(false)}
+              sx={{
+                position: 'absolute',
+                right: 16,
+                top: 16,
+                color: 'white',
+              }}
+            >
+              <Close />
+            </IconButton>
+          </Box>
+
+          {/* Modal Body */}
+          <Box sx={{ p: 4, maxHeight: 'calc(90vh - 150px)', overflowY: 'auto' }}>
+            <Grid container spacing={3}>
+              {/* Voucher No */}
+              <Grid item xs={12} sm={6}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Tag sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Voucher No.
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter voucher number"
+                    value={voucherFormData.voucherNo}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, voucherNo: e.target.value })}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* Date */}
+              <Grid item xs={12} sm={6}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <CalendarToday sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Date
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    type="date"
+                    value={voucherFormData.date}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, date: e.target.value })}
+                    InputLabelProps={{ shrink: true }}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* Payable To */}
+              <Grid item xs={12} sm={6}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Person sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Payable To
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter payee name"
+                    value={voucherFormData.payableTo}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, payableTo: e.target.value })}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* ID Number */}
+              <Grid item xs={12} sm={6}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Tag sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      ID Number
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter ID number"
+                    value={voucherFormData.idNumber}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, idNumber: e.target.value })}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* Truck Number */}
+              <Grid item xs={12} sm={6}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <LocalShipping sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Truck Number
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter truck number"
+                    value={voucherFormData.truckNumber}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, truckNumber: e.target.value })}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* Inv Number */}
+              <Grid item xs={12} sm={6}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Receipt sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Inv Number
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter invoice number"
+                    value={voucherFormData.invNumber}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, invNumber: e.target.value })}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* Payment Mode */}
+              <Grid item xs={12} sm={6}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <AttachMoney sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Payment Mode
+                    </Typography>
+                  </Box>
+                  <FormControl fullWidth>
+                    <Select
+                      value={voucherFormData.paymentMode}
+                      onChange={(e) => setVoucherFormData({ ...voucherFormData, paymentMode: e.target.value })}
+                      sx={{ borderRadius: '8px' }}
+                    >
+                      <MenuItem value="CASH">CASH</MenuItem>
+                      <MenuItem value="BANK TRANSFER">BANK TRANSFER</MenuItem>
+                      <MenuItem value="CHEQUE">CHEQUE</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Box>
+              </Grid>
+
+              {/* Time */}
+              <Grid item xs={12} sm={6}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <AccessTime sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Time
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    type="time"
+                    value={voucherFormData.time}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, time: e.target.value })}
+                    InputLabelProps={{ shrink: true }}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* Container */}
+              <Grid item xs={12} sm={6}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Inventory sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Container
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter container number"
+                    value={voucherFormData.container}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, container: e.target.value })}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* Customer Name */}
+              <Grid item xs={12} sm={6}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Person sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Customer Name
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter customer name"
+                    value={voucherFormData.customerName}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, customerName: e.target.value })}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* Origin */}
+              <Grid item xs={12} sm={6}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <LocationOn sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Origin
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter origin"
+                    value={voucherFormData.originLocation}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, originLocation: e.target.value })}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* Destination */}
+              <Grid item xs={12} sm={6}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <LocalShipping sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Destination
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter destination"
+                    value={voucherFormData.destinationLocation}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, destinationLocation: e.target.value })}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* Items Table */}
+              <Grid item xs={12}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 2 }}>
+                    <Receipt sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Items
+                    </Typography>
+                  </Box>
+                  <TableContainer component={Paper} sx={{ borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                    <Table size="small">
+                      <TableHead>
+                        <TableRow sx={{ backgroundColor: '#f8fafc' }}>
+                          <TableCell sx={{ fontWeight: 600, width: 50 }}>S/N</TableCell>
+                          <TableCell sx={{ fontWeight: 600 }}>Description</TableCell>
+                          <TableCell sx={{ fontWeight: 600 }}>Customer Inv</TableCell>
+                          <TableCell sx={{ fontWeight: 600 }}>VH Rent</TableCell>
+                          <TableCell sx={{ fontWeight: 600 }}>Border 1</TableCell>
+                          <TableCell sx={{ fontWeight: 600 }}>Border 2</TableCell>
+                          <TableCell sx={{ fontWeight: 600 }}>Border 3</TableCell>
+                          <TableCell sx={{ fontWeight: 600 }}>Border 4</TableCell>
+                          <TableCell sx={{ fontWeight: 600 }}>Amount</TableCell>
+                          <TableCell sx={{ width: 50 }}></TableCell>
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        {voucherFormData.items.map((item, index) => (
+                          <TableRow key={index}>
+                            <TableCell>
+                              <TextField
+                                size="small"
+                                value={item.sn}
+                                onChange={(e) => {
+                                  const newItems = [...voucherFormData.items];
+                                  newItems[index].sn = Number(e.target.value);
+                                  setVoucherFormData({ ...voucherFormData, items: newItems });
+                                }}
+                                sx={{ width: 50, '& .MuiInputBase-input': { p: 0.5, textAlign: 'center' } }}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <TextField
+                                size="small"
+                                value={item.description}
+                                onChange={(e) => {
+                                  const newItems = [...voucherFormData.items];
+                                  newItems[index].description = e.target.value;
+                                  setVoucherFormData({ ...voucherFormData, items: newItems });
+                                }}
+                                fullWidth
+                                sx={{ '& .MuiInputBase-input': { p: 0.5 } }}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <TextField
+                                size="small"
+                                value={item.customerInv}
+                                onChange={(e) => {
+                                  const newItems = [...voucherFormData.items];
+                                  newItems[index].customerInv = e.target.value;
+                                  setVoucherFormData({ ...voucherFormData, items: newItems });
+                                }}
+                                sx={{ width: 80, '& .MuiInputBase-input': { p: 0.5 } }}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <TextField
+                                size="small"
+                                value={item.vhRent}
+                                onChange={(e) => {
+                                  const newItems = [...voucherFormData.items];
+                                  newItems[index].vhRent = e.target.value;
+                                  setVoucherFormData({ ...voucherFormData, items: newItems });
+                                }}
+                                sx={{ width: 70, '& .MuiInputBase-input': { p: 0.5 } }}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <TextField
+                                size="small"
+                                value={item.border1}
+                                onChange={(e) => {
+                                  const newItems = [...voucherFormData.items];
+                                  newItems[index].border1 = e.target.value;
+                                  setVoucherFormData({ ...voucherFormData, items: newItems });
+                                }}
+                                sx={{ width: 70, '& .MuiInputBase-input': { p: 0.5 } }}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <TextField
+                                size="small"
+                                value={item.border2}
+                                onChange={(e) => {
+                                  const newItems = [...voucherFormData.items];
+                                  newItems[index].border2 = e.target.value;
+                                  setVoucherFormData({ ...voucherFormData, items: newItems });
+                                }}
+                                sx={{ width: 70, '& .MuiInputBase-input': { p: 0.5 } }}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <TextField
+                                size="small"
+                                value={item.border3}
+                                onChange={(e) => {
+                                  const newItems = [...voucherFormData.items];
+                                  newItems[index].border3 = e.target.value;
+                                  setVoucherFormData({ ...voucherFormData, items: newItems });
+                                }}
+                                sx={{ width: 70, '& .MuiInputBase-input': { p: 0.5 } }}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <TextField
+                                size="small"
+                                value={item.border4}
+                                onChange={(e) => {
+                                  const newItems = [...voucherFormData.items];
+                                  newItems[index].border4 = e.target.value;
+                                  setVoucherFormData({ ...voucherFormData, items: newItems });
+                                }}
+                                sx={{ width: 70, '& .MuiInputBase-input': { p: 0.5 } }}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <TextField
+                                size="small"
+                                value={item.amount}
+                                onChange={(e) => {
+                                  const newItems = [...voucherFormData.items];
+                                  newItems[index].amount = e.target.value;
+                                  setVoucherFormData({ ...voucherFormData, items: newItems });
+                                }}
+                                sx={{ width: 80, '& .MuiInputBase-input': { p: 0.5 } }}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              {voucherFormData.items.length > 1 && (
+                                <IconButton
+                                  size="small"
+                                  onClick={() => {
+                                    const newItems = voucherFormData.items.filter((_, i) => i !== index);
+                                    setVoucherFormData({ ...voucherFormData, items: newItems });
+                                  }}
+                                >
+                                  <Delete fontSize="small" sx={{ color: '#ef4444' }} />
+                                </IconButton>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+                  <Button
+                    size="small"
+                    startIcon={<Add />}
+                    onClick={() => {
+                      const newItems = [...voucherFormData.items, { sn: voucherFormData.items.length + 1, description: '', customerInv: '', vhRent: '', border1: '', border2: '', border3: '', border4: '', amount: '' }];
+                      setVoucherFormData({ ...voucherFormData, items: newItems });
+                    }}
+                    sx={{ mt: 1 }}
+                  >
+                    Add Row
+                  </Button>
+                </Box>
+              </Grid>
+
+              {/* Total Amount */}
+              <Grid item xs={12} sm={4}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <AttachMoney sx={{ fontSize: 18, color: '#10b981' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Total Amount
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter total amount"
+                    value={voucherFormData.totalAmount}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, totalAmount: e.target.value })}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* Paid in Advance */}
+              <Grid item xs={12} sm={4}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <CheckCircle sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Paid in Advance
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter paid amount"
+                    value={voucherFormData.paidInAdvance}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, paidInAdvance: e.target.value })}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* Balance */}
+              <Grid item xs={12} sm={4}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <AttachMoney sx={{ fontSize: 18, color: '#ef4444' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Balance
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter balance"
+                    value={voucherFormData.balance}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, balance: e.target.value })}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+
+              {/* Terms & Conditions */}
+              <Grid item xs={12}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Description sx={{ fontSize: 18, color: '#3f51b5' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Terms & Conditions
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    multiline
+                    rows={3}
+                    placeholder="Enter terms and conditions"
+                    value={voucherFormData.termsAndConditions}
+                    onChange={(e) => setVoucherFormData({ ...voucherFormData, termsAndConditions: e.target.value })}
+                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '8px' } }}
+                  />
+                </Box>
+              </Grid>
+            </Grid>
+
+            {/* Action Buttons */}
+            <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 2, mt: 4 }}>
+              <Button
+                variant="outlined"
+                onClick={() => setOpenEditVoucherModal(false)}
+                sx={{
+                  textTransform: 'none',
+                  borderRadius: '8px',
+                  px: 4,
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="contained"
+                onClick={handleUpdateVoucher}
+                disabled={saving}
+                startIcon={saving ? <CircularProgress size={20} color="inherit" /> : null}
+                sx={{
+                  textTransform: 'none',
+                  borderRadius: '8px',
+                  px: 4,
+                  background: 'linear-gradient(135deg, #1e293b 0%, #3f51b5 100%)',
+                  '&:hover': {
+                    background: 'linear-gradient(135deg, #0f172a 0%, #303f9f 100%)',
+                  },
+                }}
+              >
+                {saving ? 'Updating...' : 'Update Voucher'}
               </Button>
             </Box>
           </Box>

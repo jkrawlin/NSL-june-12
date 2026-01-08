@@ -32,7 +32,7 @@ import {
 import { Search, Notifications, Settings, TrendingUp, TrendingDown, Add, Close, AttachMoney, Description, CalendarToday, Category, Edit, Delete, Receipt, FileDownload } from '@mui/icons-material';
 import { BarChart, Bar, LineChart, Line, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { db } from '@/lib/firebase';
-import { collection, addDoc, getDocs, query, orderBy, deleteDoc, doc } from 'firebase/firestore';
+import { collection, addDoc, getDocs, query, orderBy, deleteDoc, doc, getDoc, updateDoc } from 'firebase/firestore';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
@@ -86,6 +86,7 @@ export default function Statistics() {
     category: '',
     description: '',
     date: new Date().toISOString().split('T')[0],
+    voucherNo: '',
   });
 
   useEffect(() => {
@@ -169,6 +170,7 @@ export default function Statistics() {
       category: '',
       description: '',
       date: new Date().toISOString().split('T')[0],
+      voucherNo: '',
     });
   };
 
@@ -183,14 +185,25 @@ export default function Statistics() {
   // Filter records based on date range
   const getFilteredRecords = () => {
     let filteredIncome = incomeRecords;
-    let filteredExpense = expenseRecords.map(r => ({
-      ...r,
-      // Enhanced category and description for vehicle expenses
-      category: r.expenseType || r.category || 'Expense',
-      description: r.expenseType 
-        ? `${r.vehicleType || ''} Vehicle ${r.vehicle || ''} - ${r.expenseType}${r.rentalCompany ? ` (${r.rentalCompany})` : ''}${r.description ? ` - ${r.description}` : ''}`
-        : r.description || '—'
-    }));
+    let filteredExpense = expenseRecords.map(r => {
+      // Build description with voucher number
+      let desc = '';
+      if (r.expenseType) {
+        desc = `${r.vehicleType || ''} Vehicle ${r.vehicle || ''} - ${r.expenseType}${r.rentalCompany ? ` (${r.rentalCompany})` : ''}${r.description ? ` - ${r.description}` : ''}`;
+      } else {
+        desc = r.description || '—';
+      }
+      // Append voucher number if present
+      if (r.voucherNo) {
+        desc = `[Voucher: ${r.voucherNo}] ${desc}`;
+      }
+      return {
+        ...r,
+        // Enhanced category and description for vehicle expenses
+        category: r.expenseType || r.category || 'Expense',
+        description: desc
+      };
+    });
 
     // Add payroll statistics as expenses
     const payrollExpenses = payrollStats.map(stat => ({
@@ -278,16 +291,83 @@ export default function Statistics() {
       return;
     }
     
-    if (!confirm('Are you sure you want to delete this payroll record?')) {
+    if (!confirm('Are you sure you want to delete this payroll record? This will revert the payment amount back to the balance.')) {
       console.log('[Delete Payroll] User cancelled deletion');
       return;
     }
     
     try {
-      console.log('[Delete Payroll] Deleting from Firestore statistics collection...');
-      await deleteDoc(doc(db, 'statistics', id));
-      console.log('[Delete Payroll] ✓ Successfully deleted from Firestore');
-      setSnackbar({ open: true, message: 'Payroll record deleted successfully', severity: 'success' });
+      console.log('[Delete Payroll] Getting record data from Firestore...');
+      
+      // First get the statistics record to find the payrollId and amount
+      const statsDocRef = doc(db, 'statistics', id);
+      const statsDocSnap = await getDoc(statsDocRef);
+      
+      if (!statsDocSnap.exists()) {
+        console.error('[Delete Payroll] Statistics record not found');
+        setSnackbar({ open: true, message: 'Record not found', severity: 'error' });
+        return;
+      }
+      
+      const statsData = statsDocSnap.data();
+      const payrollId = statsData.payrollId;
+      const deletedAmount = parseFloat(statsData.totalAmount) || 0;
+      const employeeId = statsData.employeeId;
+      const driverId = statsData.driverId;
+      
+      console.log('[Delete Payroll] Stats data:', { payrollId, deletedAmount, employeeId, driverId });
+      
+      // Revert the salary balance for the employee or driver
+      if (employeeId) {
+        const employeeRef = doc(db, 'employees', employeeId);
+        const employeeDoc = await getDoc(employeeRef);
+        
+        if (employeeDoc.exists()) {
+          const employeeData = employeeDoc.data();
+          const currentBalance = employeeData.salaryBalance !== undefined ? employeeData.salaryBalance : 0;
+          const newBalance = currentBalance + deletedAmount;
+          
+          console.log('[Delete Payroll] Reverting employee balance:', currentBalance, '->', newBalance);
+          
+          await updateDoc(employeeRef, {
+            salaryBalance: newBalance,
+            payrollStatus: 'Pending',
+          });
+        }
+      } else if (driverId) {
+        const driverRef = doc(db, 'drivers', driverId);
+        const driverDoc = await getDoc(driverRef);
+        
+        if (driverDoc.exists()) {
+          const driverData = driverDoc.data();
+          const currentBalance = driverData.salaryBalance !== undefined ? driverData.salaryBalance : 0;
+          const newBalance = currentBalance + deletedAmount;
+          
+          console.log('[Delete Payroll] Reverting driver balance:', currentBalance, '->', newBalance);
+          
+          await updateDoc(driverRef, {
+            salaryBalance: newBalance,
+            payrollStatus: 'Pending',
+          });
+        }
+      }
+      
+      // Delete the payroll record if payrollId exists
+      if (payrollId) {
+        try {
+          await deleteDoc(doc(db, 'payroll', payrollId));
+          console.log('[Delete Payroll] ✓ Deleted from payroll collection');
+        } catch (payrollError) {
+          console.error('[Delete Payroll] Error deleting from payroll collection:', payrollError);
+          // Continue even if payroll record doesn't exist
+        }
+      }
+      
+      // Delete from statistics collection
+      await deleteDoc(statsDocRef);
+      console.log('[Delete Payroll] ✓ Successfully deleted from statistics collection');
+      
+      setSnackbar({ open: true, message: 'Payroll record deleted and balance reverted successfully', severity: 'success' });
       loadRecords();
     } catch (error) {
       console.error('[Delete Payroll] ✗ Error deleting payroll:', error);
@@ -853,6 +933,7 @@ export default function Statistics() {
         category: expenseFormData.category,
         description: expenseFormData.description,
         date: expenseFormData.date,
+        voucherNo: expenseFormData.voucherNo,
         createdAt: new Date(),
       });
       setSnackbar({ open: true, message: 'Expense added successfully!', severity: 'success' });
@@ -1193,30 +1274,42 @@ export default function Statistics() {
                   <TableCell align="right" sx={{ backgroundColor: '#f8fafc', fontWeight: 700, borderBottom: '2px solid #e2e8f0' }}>Income</TableCell>
                   <TableCell align="right" sx={{ backgroundColor: '#f8fafc', fontWeight: 700, borderBottom: '2px solid #e2e8f0' }}>Expense</TableCell>
                   <TableCell align="right" sx={{ backgroundColor: '#f8fafc', fontWeight: 700, borderBottom: '2px solid #e2e8f0' }}>Balance</TableCell>
+                  <TableCell align="center" sx={{ backgroundColor: '#f8fafc', fontWeight: 700, borderBottom: '2px solid #e2e8f0' }}>Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
                 {loading ? (
                   <TableRow>
-                    <TableCell colSpan={7} align="center" sx={{ py: 8 }}>
+                    <TableCell colSpan={8} align="center" sx={{ py: 8 }}>
                       <CircularProgress />
                     </TableCell>
                   </TableRow>
                 ) : (
                   [
                     ...incomeRecords.map(r => ({ ...r, type: 'income' })), 
-                    ...expenseRecords.map(r => ({ 
-                      ...r, 
-                      type: 'expense',
-                      // Enhanced category and description for vehicle expenses
-                      category: r.expenseType || r.category || 'Expense',
-                      description: r.expenseType 
-                        ? `${r.vehicleType || ''} Vehicle ${r.vehicle || ''} - ${r.expenseType}${r.rentalCompany ? ` (${r.rentalCompany})` : ''}${r.description ? ` - ${r.description}` : ''}`
-                        : r.description || '—'
-                    })),
+                    ...expenseRecords.map(r => {
+                      // Build description with voucher number
+                      let desc = '';
+                      if (r.expenseType) {
+                        desc = `${r.vehicleType || ''} Vehicle ${r.vehicle || ''} - ${r.expenseType}${r.rentalCompany ? ` (${r.rentalCompany})` : ''}${r.description ? ` - ${r.description}` : ''}`;
+                      } else {
+                        desc = r.description || '—';
+                      }
+                      // Append voucher number if present
+                      if (r.voucherNo) {
+                        desc = `[Voucher: ${r.voucherNo}] ${desc}`;
+                      }
+                      return { 
+                        ...r, 
+                        type: 'expense',
+                        // Enhanced category and description for vehicle expenses
+                        category: r.expenseType || r.category || 'Expense',
+                        description: desc
+                      };
+                    }),
                     ...payrollStats.map(r => ({ 
                       ...r, 
-                      type: 'expense',
+                      type: 'payroll',
                       amount: r.totalAmount || 0,
                       category: 'Payroll',
                       description: r.description || `${r.employeePayments || 0} employee(s) + ${r.driverPayments || 0} driver(s) payment - ${r.paymentMethod || 'Cash'}`
@@ -1226,7 +1319,7 @@ export default function Statistics() {
                     .reduce((acc, record, index) => {
                       const prevBalance = index === 0 ? 0 : acc[index - 1].balance;
                       const income = record.type === 'income' ? (parseFloat(record.amount) || 0) : 0;
-                      const expense = record.type === 'expense' ? (parseFloat(record.amount) || 0) : 0;
+                      const expense = (record.type === 'expense' || record.type === 'payroll') ? (parseFloat(record.amount) || 0) : 0;
                       const balance = prevBalance + income - expense;
                       acc.push({ ...record, balance });
                       return acc;
@@ -1244,11 +1337,11 @@ export default function Statistics() {
                         </TableCell>
                         <TableCell>
                           <Chip
-                            label={record.type === 'income' ? 'Income' : 'Expense'}
+                            label={record.type === 'income' ? 'Income' : record.type === 'payroll' ? 'Payroll' : 'Expense'}
                             size="small"
                             sx={{
-                              backgroundColor: record.type === 'income' ? '#d1fae5' : '#fee2e2',
-                              color: record.type === 'income' ? '#065f46' : '#991b1b',
+                              backgroundColor: record.type === 'income' ? '#d1fae5' : record.type === 'payroll' ? '#fef3c7' : '#fee2e2',
+                              color: record.type === 'income' ? '#065f46' : record.type === 'payroll' ? '#92400e' : '#991b1b',
                               fontWeight: 600,
                               fontSize: '0.75rem',
                             }}
@@ -1262,17 +1355,38 @@ export default function Statistics() {
                           {record.type === 'income' ? `QAR ${(parseFloat(record.amount) || 0).toLocaleString()}` : '—'}
                         </TableCell>
                         <TableCell align="right" sx={{ color: '#dc2626', fontWeight: 600, fontFamily: 'monospace' }}>
-                          {record.type === 'expense' ? `QAR ${(parseFloat(record.amount) || 0).toLocaleString()}` : '—'}
+                          {(record.type === 'expense' || record.type === 'payroll') ? `QAR ${(parseFloat(record.amount) || 0).toLocaleString()}` : '—'}
                         </TableCell>
                         <TableCell align="right" sx={{ fontWeight: 700, fontFamily: 'monospace', fontSize: '0.95rem' }}>
                           QAR {record.balance.toLocaleString()}
+                        </TableCell>
+                        <TableCell align="center">
+                          <IconButton
+                            size="small"
+                            onClick={() => {
+                              console.log('[Overview Delete] Clicked for record:', record.id, 'Type:', record.type);
+                              if (record.type === 'income') {
+                                handleDeleteIncome(record.id);
+                              } else if (record.type === 'payroll') {
+                                handleDeletePayroll(record.id);
+                              } else {
+                                handleDeleteExpense(record.id);
+                              }
+                            }}
+                            sx={{
+                              color: '#ef4444',
+                              '&:hover': { backgroundColor: '#fee2e2' },
+                            }}
+                          >
+                            <Delete fontSize="small" />
+                          </IconButton>
                         </TableCell>
                       </TableRow>
                     ))
                 )}
                 {!loading && incomeRecords.length === 0 && expenseRecords.length === 0 && payrollStats.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={7} align="center" sx={{ py: 8, color: '#94a3b8' }}>
+                    <TableCell colSpan={8} align="center" sx={{ py: 8, color: '#94a3b8' }}>
                       No transactions recorded yet. Click Income or Expense to add entries.
                     </TableCell>
                   </TableRow>
@@ -1298,6 +1412,7 @@ export default function Statistics() {
                         payrollStats.reduce((sum, r) => sum + (r.totalAmount || 0), 0)
                       ).toLocaleString()}
                     </TableCell>
+                    <TableCell />
                   </TableRow>
                 )}
               </TableBody>
@@ -2131,6 +2246,28 @@ export default function Statistics() {
                     type="date"
                     value={expenseFormData.date}
                     onChange={(e) => handleExpenseInputChange('date', e.target.value)}
+                    sx={{
+                      '& .MuiOutlinedInput-root': {
+                        borderRadius: '8px',
+                      },
+                    }}
+                  />
+                </Box>
+              </Grid>
+
+              <Grid item xs={12}>
+                <Box sx={{ mb: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Receipt sx={{ fontSize: 18, color: '#ef4444' }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600, color: '#374151' }}>
+                      Voucher No.
+                    </Typography>
+                  </Box>
+                  <TextField
+                    fullWidth
+                    placeholder="Enter voucher number (optional)"
+                    value={expenseFormData.voucherNo}
+                    onChange={(e) => handleExpenseInputChange('voucherNo', e.target.value)}
                     sx={{
                       '& .MuiOutlinedInput-root': {
                         borderRadius: '8px',
